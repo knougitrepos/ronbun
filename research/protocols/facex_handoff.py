@@ -32,7 +32,17 @@ def load_protocol(path, expected_sha256=None):
     if not frame.fr_train.isin([0, 1]).all():
         raise ValueError("fr_train must be explicit 0/1")
     fr = frame.loc[frame.fr_train.eq(1)]
-    held = frame.loc[frame.role.isin(["calibration_fit", "calibration_safety"]) | frame.role.str.startswith("test_")]
+    test_rows = frame.loc[frame.role.str.startswith("test_")]
+    paper_full_fr = record.get("policy") == "paper_full_fr_training_v1"
+    if paper_full_fr:
+        if (record["name"] != "survface" or record.get("calibration_unseen_in_fr") is not False
+                or record.get("num_classes") != 5319 or record.get("images") != 220888):
+            raise ValueError("Invalid SurvFace paper_full_fr_training_v1 protocol contract")
+        if not frame.loc[~frame.role.str.startswith("test_"), "fr_train"].eq(1).all() or not test_rows["fr_train"].eq(0).all():
+            raise ValueError("SurvFace paper_full_fr_training_v1 requires all non-test training rows to have fr_train=1")
+        held = test_rows
+    else:
+        held = frame.loc[frame.role.isin(["calibration_fit", "calibration_safety"]) | frame.role.str.startswith("test_")]
     if set(fr.identity_id) & (set(held.identity_id) - {""}):
         raise ValueError("FR training/calibration/test identity overlap")
     # Canonical train:/test: namespaces alone cannot establish native-ID

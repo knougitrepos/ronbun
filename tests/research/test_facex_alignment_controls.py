@@ -79,3 +79,20 @@ def test_result_contrasts_keep_origin_compression_and_calibration_separate():
     assert row.calibration_change_pp == pytest.approx(1)
     assert not row.both_target_met
     assert row.realized_fpir_global == .09 and row.realized_fpir_continuous == .101
+
+    ref_result = dict(
+        manifest={"contract": {"config": {"model_scope": {"populations": {"scface": {"local_training": [50, 800]}}}}}},
+        metrics=pd.DataFrame([
+            dict(dataset="scface", model_uid="u1", model_alias="scface_arcface_two_eye_alignment_s8972", compression_profile="origin_1024", score_space="cosine", rank=1, distance="all", distractors=False, success_count=1020, probe_count=1200, recognition_rate=0.85),
+            dict(dataset="tinyface", model_uid="u2", model_alias="tinyface_arcface_pfld_five_point_alignment_s8972", compression_profile="origin_1024", score_space="cosine", rank=1, distance="all", distractors=False, success_count=2297, probe_count=3728, recognition_rate=0.6161),
+            dict(dataset="survface", model_uid="u3", model_alias="survface_arcface_resize_only_s8972", compression_profile="origin_1024", score_space="cosine", method="global_safe", target_fpir=0.1, mated_count=1000, non_mated_count=1000, tpir=0.0020, realized_fpir=0.088, target_met_on_test=True, origin_test_roc_tpir_at_20=0.0258, origin_test_roc_fpir=0.0999, unknown_cosine_ge_095_count=5114),
+            dict(dataset="survface", model_uid="u3", model_alias="survface_arcface_resize_only_s8972", compression_profile="origin_1024", score_space="cosine", method="continuous_fiqa", target_fpir=0.1, mated_count=1000, non_mated_count=1000, tpir=0.0020, realized_fpir=0.095, target_met_on_test=True, origin_test_roc_tpir_at_20=0.0258, origin_test_roc_fpir=0.0999, unknown_cosine_ge_095_count=5114),
+        ]),
+    )
+    tables = control_tables(ref_result)
+    assert "UCFace Table I · Origin reference comparison" in tables
+    ref_df = tables["UCFace Table I · Origin reference comparison"]
+    assert set(ref_df["dataset"]) == {"scface", "tinyface", "survface"}
+    sc_row = ref_df.loc[ref_df["dataset"].eq("scface")].iloc[0]
+    assert sc_row["ucface_table1_pct"] == pytest.approx(92.52)
+    assert sc_row["local_minus_paper_pp"] == pytest.approx(round(85.0 - 92.52, 2))

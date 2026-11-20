@@ -21,8 +21,14 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
     inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
     if inventory.get("schema") not in ("facex-model-inventory-v1", "facex-model-inventory-v2") or inventory.get("status") != "completed":
         raise ValueError("A completed FaceX model inventory is required")
-    if purpose not in ("local_protocol_baseline", "diagnostic_control", "legacy_local_control"):
+    if purpose not in ("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"):
         raise ValueError("This importer cannot certify exact UCFace reproduction")
+    if purpose == "paper_baseline" and not origin_only:
+        raise ValueError(
+            "paper_baseline uses full 5,319-ID SurvFace training (calibration_unseen_in_fr=False); "
+            "run with origin_only=True for UCFace Table I Origin comparison, and keep FR-unseen "
+            "calibration studies on local_protocol_baseline"
+        )
     legacy = inventory["schema"] == "facex-model-inventory-v1"
     if legacy:
         if purpose != "legacy_local_control":
@@ -42,12 +48,18 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
         raise ValueError("Empty, partial or duplicate model inventory")
     expected = {r["run_id"]: r for r in planned}
     models, datasets = {}, []
+    paper_survface = False
     # Validate every entry before registering any model.
     for row in rows:
         if row["run_id"] not in expected or any(row.get(k) != v for k, v in expected[row["run_id"]].items()):
             raise ValueError("Model inventory differs from the selected plan")
-        if row["recipe"] == "arcface_continuous_margin" and purpose == "local_protocol_baseline":
+        if row["recipe"] == "arcface_continuous_margin" and purpose in ("local_protocol_baseline", "paper_baseline"):
             raise ValueError("continuous_margin must remain a diagnostic control")
+        parent_control = purpose == "diagnostic_control" and scope.get("parent_binding")
+        if row["recipe"] in ("full_fr_resize_only", "full_fr_pfld_five_point_alignment") and purpose != "paper_baseline" and not parent_control:
+            raise ValueError("Full 5,319-ID SurvFace recipes require purpose='paper_baseline'")
+        if row["recipe"] in ("full_fr_resize_only", "full_fr_pfld_five_point_alignment") and not origin_only:
+            raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
         if row.get("completed") is not True or sha256_file(row["export"]) != row["sha256"]:
             raise ValueError("Incomplete or modified model export")
         path, meta, _ = _read_validated_export(row["export"])
@@ -57,7 +69,16 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 or row["evaluation_datasets"] != [ds] or ds not in ("scface", "tinyface", "survface")):
             raise ValueError("Inventory lineage or evaluation scope differs")
         source = meta.get("source_config", {})
-        if (row["head"] == "arcface" and purpose == "local_protocol_baseline"
+        if parent_control:
+            binding = scope["parent_binding"]
+            actual_binding = meta.get("execution_settings", {}).get("campaign", {}).get("parent_binding")
+            if (binding != actual_binding or source.get("parent_hash") != binding.get("sha256")
+                    or meta.get("parent_hash") != binding.get("sha256")
+                    or source.get("training", {}).get("weight_decay") != 0.0001):
+                raise ValueError("Parent control lineage or unchanged fine-tune regularization differs")
+            if row["recipe"] in ("full_fr_resize_only", "full_fr_pfld_five_point_alignment") and scope.get("calibration_unseen_in_fr") is not False:
+                raise ValueError("Full-FR Parent control must declare calibration_unseen_in_fr=False")
+        if (row["head"] == "arcface" and purpose in ("local_protocol_baseline", "paper_baseline")
                 and source.get("head", {}).get("margin_am") != 0):
             raise ValueError("Baseline export must retain ArcFace margin_am=0")
         if not legacy:
@@ -65,6 +86,8 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             if (len(declared) != 2 or declared[0] != source.get("dataset", {}).get("num_classes")
                     or declared[1] != meta.get("protocol_record", {}).get("images")):
                 raise ValueError("Inventory training population differs from the checkpoint")
+        if ds == "survface" and meta.get("protocol_record", {}).get("policy") == "paper_full_fr_training_v1":
+            paper_survface = True
         if meta.get("input_geometry"):
             geometry = meta["input_geometry"]
             local = (path.parent / geometry["file"]).resolve()
@@ -72,7 +95,15 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 raise ValueError("Geometry is outside the export or has changed")
         if ds not in datasets:
             datasets.append(ds)
+    if paper_survface and not origin_only:
+        raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
     cfg = copy.deepcopy(_config(baseline_yaml))
+    if paper_survface:
+        candidate_handoff = Path(cfg["handoff"]).resolve().parent.parent / "paper_baseline_v1/handoff.json"
+        if not candidate_handoff.is_file():
+            candidate_handoff = Path("F:/face_datasets/protocols/paper_baseline_v1/handoff.json")
+        if candidate_handoff.is_file():
+            cfg["handoff"] = str(candidate_handoff)
     for row in rows:
         spec = register_facex_export(row["export"], registry)
         models[row["run_id"]] = dict(spec=str(Path(spec).resolve()), training_dataset=row["training_dataset"],
@@ -110,7 +141,7 @@ def main():
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--registry", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--purpose", choices=("local_protocol_baseline", "diagnostic_control", "legacy_local_control"),
+    parser.add_argument("--purpose", choices=("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"),
                         default="local_protocol_baseline")
     parser.add_argument("--with-compression", action="store_true", help="Keep baseline YAML compression profiles after reviewing Origin results")
     args = parser.parse_args()

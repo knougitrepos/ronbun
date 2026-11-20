@@ -1,0 +1,312 @@
+{
+  "schema": "parent-control-pilot-evidence-v1",
+  "created_at": "2026-11-17T16:27:11.752948+09:00",
+  "pilot_complete": true,
+  "parent_complete": false,
+  "goal_complete": false,
+  "pilot_report": {
+    "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\pilot_report.json",
+    "sha256": "0d4e0280ac7039fb1dc839136c0fa1b12a1a7d5f22d0ee97121847bfd5dc1610"
+  },
+  "rows": [
+    {
+      "epoch": 1,
+      "reference_health": {
+        "path": "F:\\models\\facex\\checkpoints\\shared_v1_boundary_mobilefacenet\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_epoch_1.pt",
+        "sha256": "b68f9915eed6736012af211212e0e79538e268478dc1d4d7068f7c159af72c8b",
+        "epoch": 1,
+        "completed": false,
+        "config_hash": "39768f1a8bbeab2cfea25bb0034752d90915e7f4cf31f18558c412e9a67b7919",
+        "weight_decay": 0.0001,
+        "active_gamma": 801,
+        "active_variance": 1024,
+        "linear_rows_gt_001": 1024,
+        "loss": 11.174785464659767,
+        "optimizer_steps": 49093.0
+      },
+      "control_health": {
+        "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_epoch_1.pt",
+        "sha256": "f54731ccf8f00475a5db26d6512fe3a92b18793fac05e585ea5425c461e03519",
+        "epoch": 1,
+        "completed": false,
+        "config_hash": "b07623fb17b06ebc5548f1b6cb5a14290c89670c1cf9b901d6677b9bb621e453",
+        "weight_decay": 0.0,
+        "active_gamma": 1024,
+        "active_variance": 1024,
+        "linear_rows_gt_001": 1024,
+        "loss": 10.421080622992308,
+        "optimizer_steps": 49093.0
+      },
+      "reference_metrics": {
+        "probes": 1600,
+        "gallery_images": 400,
+        "identities": 200,
+        "rank1_correct": 1176,
+        "rank1": 0.735,
+        "rank5_correct": 1421,
+        "rank5": 0.888125,
+        "rank20_correct": 1527,
+        "rank20": 0.954375,
+        "tie_policy": "Other identity ties rank ahead of genuine identity; gallery scores max-pooled by identity",
+        "different_identity_pair_mean_cosine": 0.10808401753214157,
+        "top_component_energy": [
+          {
+            "index": 820,
+            "mean_squared_unit_component": 0.005201787287219235
+          },
+          {
+            "index": 799,
+            "mean_squared_unit_component": 0.005113263380676546
+          },
+          {
+            "index": 236,
+            "mean_squared_unit_component": 0.0047590408132203894
+          },
+          {
+            "index": 783,
+            "mean_squared_unit_component": 0.004439215518419556
+          },
+          {
+            "index": 779,
+            "mean_squared_unit_component": 0.004433733220222901
+          }
+        ],
+        "raw_norm_median": 14.804615020751953
+      },
+      "control_metrics": {
+        "probes": 1600,
+        "gallery_images": 400,
+        "identities": 200,
+        "rank1_correct": 1262,
+        "rank1": 0.78875,
+        "rank5_correct": 1449,
+        "rank5": 0.905625,
+        "rank20_correct": 1536,
+        "rank20": 0.96,
+        "tie_policy": "Other identity ties rank ahead of genuine identity; gallery scores max-pooled by identity",
+        "different_identity_pair_mean_cosine": 0.02577262248234831,
+        "top_component_energy": [
+          {
+            "index": 753,
+            "mean_squared_unit_component": 0.0014280537638568685
+          },
+          {
+            "index": 426,
+            "mean_squared_unit_component": 0.0014254621025607825
+          },
+          {
+            "index": 4,
+            "mean_squared_unit_component": 0.0014122065440653816
+          },
+          {
+            "index": 986,
+            "mean_squared_unit_component": 0.0014103738396604568
+          },
+          {
+            "index": 766,
+            "mean_squared_unit_component": 0.0014013912113682967
+          }
+        ],
+        "raw_norm_median": 32.05735778808594
+      },
+      "rank1_difference": 0.05375,
+      "paired_identity_bootstrap_95ci": [
+        0.033109375,
+        0.07875
+      ],
+      "comparison_file": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\validation\\comparisons\\epoch_1_d1e022ada526e88d1cb5225c.json",
+      "comparison_sha256": "b8b9689cdd5b23ab08e6c9a7eca1e2a173ee9c44c69c56c00d47cb524c8ab7b6"
+    },
+    {
+      "epoch": 2,
+      "reference_health": {
+        "path": "F:\\models\\facex\\checkpoints\\shared_v1_boundary_mobilefacenet\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_epoch_2.pt",
+        "sha256": "5e2a4ce32b05393b9ba8dc10b7ed898f058b5e3b97bbdc869a4b524cf616d607",
+        "epoch": 2,
+        "completed": false,
+        "config_hash": "39768f1a8bbeab2cfea25bb0034752d90915e7f4cf31f18558c412e9a67b7919",
+        "weight_decay": 0.0001,
+        "active_gamma": 341,
+        "active_variance": 1024,
+        "linear_rows_gt_001": 1024,
+        "loss": 8.247895216024322,
+        "optimizer_steps": 98186.0
+      },
+      "control_health": {
+        "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_epoch_2.pt",
+        "sha256": "591f62304b83688689f47bbf235c67bcd5f605dbb9df62783e2c4fbc98ca5217",
+        "epoch": 2,
+        "completed": false,
+        "config_hash": "b07623fb17b06ebc5548f1b6cb5a14290c89670c1cf9b901d6677b9bb621e453",
+        "weight_decay": 0.0,
+        "active_gamma": 1024,
+        "active_variance": 1024,
+        "linear_rows_gt_001": 1024,
+        "loss": 7.157845255783806,
+        "optimizer_steps": 98186.0
+      },
+      "reference_metrics": {
+        "probes": 1600,
+        "gallery_images": 400,
+        "identities": 200,
+        "rank1_correct": 1308,
+        "rank1": 0.8175,
+        "rank5_correct": 1473,
+        "rank5": 0.920625,
+        "rank20_correct": 1556,
+        "rank20": 0.9725,
+        "tie_policy": "Other identity ties rank ahead of genuine identity; gallery scores max-pooled by identity",
+        "different_identity_pair_mean_cosine": 0.02855412588749747,
+        "top_component_energy": [
+          {
+            "index": 959,
+            "mean_squared_unit_component": 0.00954819356921323
+          },
+          {
+            "index": 820,
+            "mean_squared_unit_component": 0.009489815596723631
+          },
+          {
+            "index": 892,
+            "mean_squared_unit_component": 0.009413415001230045
+          },
+          {
+            "index": 736,
+            "mean_squared_unit_component": 0.009025787547254248
+          },
+          {
+            "index": 865,
+            "mean_squared_unit_component": 0.00892166402028881
+          }
+        ],
+        "raw_norm_median": 11.054855346679688
+      },
+      "control_metrics": {
+        "probes": 1600,
+        "gallery_images": 400,
+        "identities": 200,
+        "rank1_correct": 1344,
+        "rank1": 0.84,
+        "rank5_correct": 1490,
+        "rank5": 0.93125,
+        "rank20_correct": 1553,
+        "rank20": 0.970625,
+        "tie_policy": "Other identity ties rank ahead of genuine identity; gallery scores max-pooled by identity",
+        "different_identity_pair_mean_cosine": 0.02132021608621195,
+        "top_component_energy": [
+          {
+            "index": 986,
+            "mean_squared_unit_component": 0.0015139466457066062
+          },
+          {
+            "index": 160,
+            "mean_squared_unit_component": 0.0014019614145043301
+          },
+          {
+            "index": 51,
+            "mean_squared_unit_component": 0.0013594646425193493
+          },
+          {
+            "index": 281,
+            "mean_squared_unit_component": 0.0013454644276406898
+          },
+          {
+            "index": 118,
+            "mean_squared_unit_component": 0.0013449979451639227
+          }
+        ],
+        "raw_norm_median": 34.78523254394531
+      },
+      "rank1_difference": 0.0225,
+      "paired_identity_bootstrap_95ci": [
+        0.00625,
+        0.039375
+      ],
+      "comparison_file": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\validation\\comparisons\\epoch_2_00f9dc82b0b6e1944288738a.json",
+      "comparison_sha256": "4bff780fd3c53ed657cbbeb334676c0087da015c822504f3bc6fc1539f4a2091"
+    }
+  ],
+  "decision": {
+    "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\decisions\\pilot_review.json",
+    "sha256": "6ee2febf2d7d1f7af104ccea4aad59da4841ca762737fc841bff9052e4d7ad7c",
+    "decision": "continue_same_new_parent_to_40_epochs"
+  },
+  "continuation_launch": {
+    "pid": 47728,
+    "request": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\request.json",
+    "log": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\console.log",
+    "output": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\process_output.log",
+    "stop_file": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\stop.request",
+    "result": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\result.json",
+    "interpreter": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "command": [
+      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-u",
+      "F:\\FaceX-Zoo\\fine-tune\\scripts\\run_parent_control.py",
+      "--request",
+      "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\request.json"
+    ],
+    "created_at": "2026-11-17T16:04:43.531424+09:00"
+  },
+  "progress_snapshot": {
+    "phase": "training",
+    "seed": 8972,
+    "head": "arcface",
+    "stage": "pretrain",
+    "epoch": 3,
+    "total_epochs": 40,
+    "time_unix": 1794900430.9546945,
+    "last_checkpoint": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_recovery_e3_b9985_f6432afc.pt",
+    "batches_completed": 10761,
+    "total_batches": 49093,
+    "epoch_percent": 21.919621942028396,
+    "loss": 6.616572781617663,
+    "images_per_second": 532.4145956008059,
+    "epoch_train_eta_seconds": 4607.661060139965
+  },
+  "actual_resume_evidence": {
+    "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_recovery_e3_b9985_f6432afc.pt",
+    "sha256": "9347a8bf6367f15e2539cc5cca3ca727d7bd33dc1a759bac3ef685d424f0c64d",
+    "completed_epochs": 2,
+    "current_epoch": 3,
+    "batches_completed": 9985,
+    "optimizer_steps": 108171.0,
+    "expected_optimizer_steps": 108171,
+    "weight_decay": 0.0,
+    "total_epochs": 40
+  },
+  "followup_worker": {
+    "pid": 38080,
+    "command": [
+      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-u",
+      "F:\\FaceX-Zoo\\fine-tune\\scripts\\watch_parent_followup.py",
+      "--plan",
+      "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\879b773f26a1c53a7cd2c9fefc2f901b90788b5c3efb0e7f539d14c3bb390380.json"
+    ],
+    "plan": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\879b773f26a1c53a7cd2c9fefc2f901b90788b5c3efb0e7f539d14c3bb390380.json",
+    "log": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\worker.log",
+    "created_at": "2026-11-17T16:24:08.104472+09:00"
+  },
+  "followup_plan": {
+    "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\879b773f26a1c53a7cd2c9fefc2f901b90788b5c3efb0e7f539d14c3bb390380.json",
+    "sha256": "b3509b3075d36236861eb5270ec998a9c4b365506cea738ffa8ec7fac697a756",
+    "pinned_source_count": 172
+  },
+  "new_tests": {
+    "command": "py -3.11 -m pytest fine-tune/tests/test_parent_followup.py -q",
+    "passed": 10
+  },
+  "remaining": [
+    "Finish new Parent through 40 epochs",
+    "Evaluate completed Parent on fixed held-out cohort",
+    "Train and export one matched SurvFace MagFace",
+    "Run and interpret Origin ROC comparison"
+  ],
+  "limitations": [
+    "One seed and one local held-out diagnostic cohort",
+    "Epoch-2 Rank-20 falls by three probes despite improved Rank-1/5",
+    "SurvFace performance improvement is unmeasured",
+    "The planned full workflow is not experimentally complete"
+  ]
+}

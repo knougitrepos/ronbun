@@ -1,0 +1,212 @@
+{
+  "schema": "parent-control-crash-recovery-evidence-v1",
+  "observed_at": "2026-11-18T11:41:37.267224+09:00",
+  "status": "parent_resumed_followup_waiting",
+  "scope": "Parent WD-only control; SurvFace MagFace and Origin comparison still pending",
+  "commits": {
+    "F:\\FaceX-Zoo": "9189c274fac56db30a7837abcbc082f8ed11ce4b",
+    "C:\\ronbun": "a613c8c9cd2701847975276cb5fc49d3b33158e3"
+  },
+  "failure": {
+    "failed_phase": "waiting_for_parent",
+    "error": "RuntimeError('Parent process exited with -1073741819')",
+    "traceback": "Traceback (most recent call last):\n  File \"F:\\FaceX-Zoo\\fine-tune\\modules\\parent_followup.py\", line 216, in execute_plan\n    raise RuntimeError(f\"Parent process exited with {code}\")\nRuntimeError: Parent process exited with -1073741819\n",
+    "at": "2026-11-18T10:20:56.972964+09:00"
+  },
+  "windows_events": [
+    {
+      "TimeCreated": "2026-11-18T10:20:51.64902+09:00",
+      "Id": 1000,
+      "ProviderName": "Application Error",
+      "RecordId": 745892,
+      "Message": "오류 있는 응용 프로그램 이름: python.exe, 버전: 3.11.9150.1013, 타임스탬프로: 0x660bda91\r\n오류 있는 모듈 이름: c10_cuda.dll, 버전: 0.0.0.0, 타임스탬프: 0x6837c0af\r\n예외 코드: 0xc0000005\r\n오류 오프셋: 0x000000000002227f\r\n오류 처리 ID: 0xBA70\r\n오류 응용 프로그램 시작 시간: 0x1DD7661EC0E906D\r\nFaulting 응용 프로그램 경로: C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe\r\nFaulting 모듈 경로: C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\site-packages\\torch\\lib\\c10_cuda.dll\r\nReport Id: 68b635c8-545d-40cb-baa9-c510b4697690\r\nFaulting 패키지 전체 이름: \r\nFaulting 패키지 상대 응용 프로그램 ID:  "
+    }
+  ],
+  "resume_preflight": {
+    "at": "2026-11-18T11:37:26.478356+09:00",
+    "status": "resume_state_verified",
+    "checkpoint": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_recovery_e14_b41555_d93e372b.pt",
+      "sha256": "6b4eee98d79a1a11e802826840f063c5843a74ac23d9528c8c023a146d045c01"
+    },
+    "original_request": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\93786006e3c5428bbc183f13c02cb085\\request.json",
+    "completed_epochs": 13,
+    "next_epoch": 14,
+    "completed_batches_in_epoch": 41555,
+    "total_batches_in_epoch": 49093,
+    "optimizer_steps": 679764,
+    "finite_tensors_checked": 886,
+    "rng_validated": [
+      "torch",
+      "numpy",
+      "python",
+      "cuda"
+    ],
+    "cuda_device": "NVIDIA GeForce GTX 1080 Ti",
+    "torch_version": "2.7.1+cu118",
+    "weight_decay": 0.0,
+    "learning_rate": 0.0001,
+    "same_scientific_config": true,
+    "parent_preflight": {
+      "status": "ready",
+      "run_id": "pretrain_arcface_seed8972",
+      "purpose": "diagnostic_control",
+      "scientific_changes": [
+        {
+          "parameter": "training.weight_decay",
+          "previous": 0.0001,
+          "current": 0.0
+        }
+      ],
+      "reference": {
+        "path": "F:\\models\\facex\\checkpoints\\shared_v1_boundary_mobilefacenet\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d.pt",
+        "sha256": "3ac633038bed2bf153e2fe58aae900637881aba8c78c979d22712cc995cf879a"
+      },
+      "planned_epochs": 40,
+      "stop_after_epoch": null,
+      "data_verification": {
+        "mode": "immutable_verified_reuse",
+        "force_reverify": false,
+        "reused_full_verification": true,
+        "reused_decode_receipt": true,
+        "image_hashes_checked": 0,
+        "images_decoded": 0,
+        "verified_images": 3141890,
+        "receipt_path": "F:\\face_datasets\\VGGFace2\\processed\\shared_v1_boundary_mobilefacenet\\verification_cache\\immutable_v1\\297c45e278648760fdc8ac0c8e70b49192786001bc4ef7c2853ad4ab6fded139.json",
+        "receipt_sha256": "57c587d5ffa8e8fca1d9f5ab6c89d9e798804e86c599869e331013a425c1dc74",
+        "contract_sha256": "297c45e278648760fdc8ac0c8e70b49192786001bc4ef7c2853ad4ab6fded139",
+        "limitation": "User keeps verified source/prepared images and lists unchanged; image changes are not detected on reuse."
+      },
+      "output_root": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1",
+      "estimated_checkpoint_bytes": 5457384020,
+      "free_bytes": 961410195456,
+      "keep_raw_results": true,
+      "interpretation_guide": "F:\\FaceX-Zoo\\fine-tune\\notebooks\\PARENT_CONTROL_GUIDE.md",
+      "exact_ucface_reproduction": false
+    },
+    "last_observed_batch": 44101,
+    "rollback_batches": 2546,
+    "failure_plan": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\ea5e509bd1f1a96f5e3aa9e759facfa0b06d4bb89129d927d6af41f81aa70986.json"
+  },
+  "parent_launch": {
+    "pid": 47356,
+    "request": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\request.json",
+    "log": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\console.log",
+    "output": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\process_output.log",
+    "stop_file": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\stop.request",
+    "result": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\result.json",
+    "interpreter": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "command": [
+      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-u",
+      "F:\\FaceX-Zoo\\fine-tune\\scripts\\run_parent_control.py",
+      "--request",
+      "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\launch\\d21c923619784058b02a34782f76834c\\request.json"
+    ],
+    "created_at": "2026-11-18T11:38:56.063837+09:00"
+  },
+  "worker_launch": {
+    "pid": 42988,
+    "command": [
+      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-u",
+      "F:\\FaceX-Zoo\\fine-tune\\scripts\\watch_parent_followup.py",
+      "--plan",
+      "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\8b82ee87f7cba9120f47751748b1030e181b63c59a15268e2eda975895b519cc.json"
+    ],
+    "plan": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\8b82ee87f7cba9120f47751748b1030e181b63c59a15268e2eda975895b519cc.json",
+    "log": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\worker_v3.log",
+    "created_at": "2026-11-18T11:40:06.563401+09:00",
+    "supersedes": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\worker_launch_v2.json",
+      "sha256": "5cb449fb09ac079ec5fc30d0817ff1feabf5765a56643d782029b2c109120ff3"
+    },
+    "reason": "Follow the verified Parent recovery from epoch 14 batch 41555 after c10_cuda.dll access violation; scientific settings and pinned sources unchanged",
+    "diagnostic_environment": {
+      "PYTHONFAULTHANDLER": "1"
+    }
+  },
+  "active_plan": {
+    "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\8b82ee87f7cba9120f47751748b1030e181b63c59a15268e2eda975895b519cc.json",
+    "sha256": "f6e8ade8538c6d7b6303c490c320935c76ada73b222075d2841d398afefa3ad1",
+    "bytes": 24497
+  },
+  "pinned_source_count": 172,
+  "replan_changed_fields": [
+    "launch",
+    "request",
+    "created_at"
+  ],
+  "status_snapshot": {
+    "phase": "waiting_for_parent",
+    "plan": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\plans\\8b82ee87f7cba9120f47751748b1030e181b63c59a15268e2eda975895b519cc.json",
+      "sha256": "f6e8ade8538c6d7b6303c490c320935c76ada73b222075d2841d398afefa3ad1"
+    },
+    "updated_at": "2026-11-18T11:41:12.039002+09:00",
+    "parent_pid": 47356
+  },
+  "progress_snapshot": {
+    "phase": "training",
+    "seed": 8972,
+    "head": "arcface",
+    "stage": "pretrain",
+    "epoch": 14,
+    "total_epochs": 40,
+    "time_unix": 1794969695.2563968,
+    "last_checkpoint": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\checkpoint\\pretrain_arcface_seed8972\\pretrain_mobilefacenet_1024d_recovery_e14_b41555_d93e372b.pt",
+    "batches_completed": 42501,
+    "total_batches": 49093,
+    "epoch_percent": 86.57242376713585,
+    "loss": 4.574191200192128,
+    "images_per_second": 536.181596712551,
+    "epoch_train_eta_seconds": 786.7222645952589
+  },
+  "artifacts": {
+    "preflight": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\recovery\\20261118_102051_cuda_access_violation\\resume_preflight.json",
+      "sha256": "049eb4e947fe6c199adf02f78243056f7549519b891bc957e35815bff198826a",
+      "bytes": 2933
+    },
+    "windows_events": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\recovery\\20261118_102051_cuda_access_violation\\windows_events.json",
+      "sha256": "72b0f1bd3b841f520735d98427987f1c3c2a69528608217128bdce7a4df3b02a",
+      "bytes": 940
+    },
+    "parent_launch": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\continuation_launch_v2.json",
+      "sha256": "bd717dd18c960debfe8b4e86770171adc8568cba32ba95228387f092493d95a7",
+      "bytes": 1172
+    },
+    "worker_launch": {
+      "path": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\followup_execution\\worker_launch_v3.json",
+      "sha256": "5d5ed1808185aabfe5db7edb58e4dc4d1d7bf07b2c76dc6caacee4767ca98d5c",
+      "bytes": 1184
+    }
+  },
+  "actions": {
+    "source_code_changes": false,
+    "training_setting_changes": false,
+    "diagnostic_environment": {
+      "PYTHONFAULTHANDLER": "1"
+    },
+    "removed_stale_lock_owner_pid": 47728,
+    "failed_artifacts_preserved_in": "F:\\models\\facex\\diagnostics\\parent_weight_decay_zero_v1\\recovery\\20261118_102051_cuda_access_violation",
+    "git_staged_committed_or_pushed": false
+  },
+  "limits": [
+    "Faulting module identified, underlying cause unproven",
+    "Live process and initial batches do not prove long-term CUDA stability",
+    "Parent40, SurvFace fine-tune and Origin comparison are incomplete"
+  ],
+  "parent_process": {
+    "pid": 47356,
+    "create_time": 1794969536.0553448,
+    "running": true
+  },
+  "worker_process": {
+    "pid": 42988,
+    "create_time": 1794969606.5566633,
+    "running": true
+  }
+}

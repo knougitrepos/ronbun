@@ -5,7 +5,39 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pandas as pd
 import yaml
+
+# UCFace (IEEE TIFS 2024, Table I / Supplement Table XIII) MobileFaceNet 1024D VGGFace2 baseline (5-run mean, %).
+UCFACE_TABLE_I_REFERENCE = {
+    "cosface": {
+        "tinyface": {False: 73.16, True: 67.05},
+        "scface": {"1": 83.30, "2": 97.30, "3": 96.90, "all": 92.50},
+        "survface": {0.20: 28.51, 0.10: 23.53, 0.05: 19.33, 0.01: 13.15},
+    },
+    "arcface": {
+        "tinyface": {False: 73.39, True: 67.36},
+        "scface": {"1": 83.60, "2": 97.15, "3": 96.80, "all": 92.52},
+        "survface": {0.20: 26.73, 0.10: 21.80, 0.05: 18.84, 0.01: 12.21},
+    },
+    "magface": {
+        "tinyface": {False: 73.33, True: 67.52},
+        "scface": {"1": 86.55, "2": 97.35, "3": 97.50, "all": 93.80},
+        "survface": {0.20: 29.85, 0.10: 24.80, 0.05: 19.01, 0.01: 13.87},
+    },
+    "adaface": {
+        "tinyface": {False: 73.16, True: 67.32},
+        "scface": {"1": 85.80, "2": 97.35, "3": 97.50, "all": 93.55},
+        "survface": {0.20: 29.10, 0.10: 24.15, 0.05: 19.44, 0.01: 13.42},
+    },
+}
+
+
+def _loss_from_alias(alias: str, uid: str = "") -> str:
+    for h in ("arcface", "cosface", "magface", "adaface"):
+        if h in str(alias).lower() or str(uid).lower().startswith(h):
+            return h
+    return ""
 
 
 def verify_alignment_ranks(input_index):
@@ -129,6 +161,59 @@ def control_tables(result):
         tables["SurvFace · compression / calibration"] = both[pair_keys + ["origin_global_tpir", "tpir_global",
             "compression_change_pp", "tpir_continuous", "calibration_change_pp", "realized_fpir_global",
             "realized_fpir_continuous", "both_target_met"]]
+
+    ref_rows = []
+    scope_pops = (result.get("manifest", {}).get("contract", {}).get("config", {})
+                  .get("model_scope", {}).get("populations", {}))
+    if not rank.empty:
+        orig_rank = metrics.loc[metrics.dataset.isin(["scface", "tinyface"])
+                                & metrics.compression_profile.eq("origin_1024")
+                                & metrics["rank"].eq(1)].copy()
+        for r in orig_rank.itertuples():
+            loss = _loss_from_alias(getattr(r, "model_alias", ""), getattr(r, "model_uid", ""))
+            if loss not in UCFACE_TABLE_I_REFERENCE:
+                continue
+            ds = r.dataset
+            cond = str(r.distance) if ds == "scface" else bool(r.distractors)
+            paper_val = UCFACE_TABLE_I_REFERENCE[loss][ds].get(cond)
+            if paper_val is None:
+                continue
+            local_pct = 100.0 * float(r.recognition_rate)
+            pop_info = scope_pops.get(ds, {}).get("local_training")
+            ref_rows.append(dict(
+                dataset=ds,
+                condition=f"d={cond}" if ds == "scface" else ("w/ distractor" if cond else "w/o distractor"),
+                loss=loss,
+                model_alias=r.model_alias,
+                local_train_ids=pop_info[0] if pop_info else None,
+                local_origin_pct=round(local_pct, 2),
+                ucface_table1_pct=paper_val,
+                local_minus_paper_pp=round(local_pct - paper_val, 2),
+            ))
+    if not surv.empty and "origin_test_roc_tpir_at_20" in surv:
+        orig_surv = surv.loc[surv.method.eq("global_safe") & surv.compression_profile.eq("origin_1024")]
+        for r in orig_surv.itertuples():
+            loss = _loss_from_alias(getattr(r, "model_alias", ""), getattr(r, "model_uid", ""))
+            if loss not in UCFACE_TABLE_I_REFERENCE:
+                continue
+            fpir = round(float(r.target_fpir), 2)
+            paper_val = UCFACE_TABLE_I_REFERENCE[loss]["survface"].get(fpir)
+            if paper_val is None:
+                continue
+            local_pct = 100.0 * float(r.origin_test_roc_tpir_at_20)
+            pop_info = scope_pops.get("survface", {}).get("local_training")
+            ref_rows.append(dict(
+                dataset="survface",
+                condition=f"FPIR={fpir:.2f} (test ROC TPIR@20)",
+                loss=loss,
+                model_alias=r.model_alias,
+                local_train_ids=pop_info[0] if pop_info else None,
+                local_origin_pct=round(local_pct, 2),
+                ucface_table1_pct=paper_val,
+                local_minus_paper_pp=round(local_pct - paper_val, 2),
+            ))
+    if ref_rows:
+        tables["UCFace Table I · Origin reference comparison"] = pd.DataFrame(ref_rows)
     return tables
 
 

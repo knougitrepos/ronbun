@@ -5,6 +5,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 import cv2
@@ -16,6 +17,11 @@ from research.runtime.source_fingerprints import source_fingerprints
 
 
 def write_json(path, value):
+    """Publish atomically, tolerating short Windows reader/scanner conflicts.
+
+    Keep the old destination and the flushed temporary file on persistent errors;
+    never fall back to truncating or deleting the last committed progress record.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
@@ -23,7 +29,15 @@ def write_json(path, value):
         stream.write(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
-    temp.replace(path)
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0)
+    for attempt in range(len(delays) + 1):
+        try:
+            temp.replace(path)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == len(delays):
+                raise
+            time.sleep(delays[attempt])
 
 
 def population_hash(population):
@@ -511,6 +525,8 @@ def materialize_inputs(project, population, spec, dataset, root, quality_config,
                             torch_version=torch.__version__, cuda_runtime=torch.version.cuda,
                             device=torch.cuda.get_device_name(0), batch_size=batch_size,
                             files={name: sha256_file(work / name) for name in files})
+            if "resume_provenance" in progress:
+                manifest["resume_provenance"] = progress["resume_provenance"]
             write_json(work / "manifest.json", manifest)
             (work / "COMPLETED").write_text("completed\n", encoding="utf-8")
             destination.parent.mkdir(parents=True, exist_ok=True)

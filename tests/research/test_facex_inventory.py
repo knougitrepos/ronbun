@@ -104,7 +104,8 @@ def test_compression_is_an_explicit_followup_config(tmp_path, inventory):
     assert cfg['compression']['scface'][1]['family'] == 'pca'
 
 
-def test_notebook_forwards_inventory_purpose_and_origin_first(tmp_path, monkeypatch):
+@pytest.mark.parametrize('purpose', ['local_protocol_baseline', 'paper_baseline', 'diagnostic_control'])
+def test_notebook_forwards_inventory_purpose_and_origin_first(tmp_path, monkeypatch, purpose):
     from research.experiments import facex_workflow, facex_comparison
     root = Path(__file__).resolve().parents[2]
     monkeypatch.chdir(root)
@@ -118,7 +119,87 @@ def test_notebook_forwards_inventory_purpose_and_origin_first(tmp_path, monkeypa
     cells = [c for c in json.loads((root/'notebooks/02_inputs.ipynb').read_text(encoding='utf-8'))['cells'] if c['cell_type']=='code']
     scope = {'display':lambda *a: None}
     exec(compile(''.join(cells[0]['source']), '02:settings', 'exec'), scope)
-    scope.update(EXECUTE=True, MODEL_INVENTORY=tmp_path/'inventory.json')
+    scope.update(EXECUTE=True, MODEL_INVENTORY=tmp_path/'inventory.json', INVENTORY_PURPOSE=purpose)
     for cell in cells[1:]:
         exec(compile(''.join(cell['source']), '02:run', 'exec'), scope)
-    assert calls == [dict(purpose='local_protocol_baseline', origin_only=True)]
+    assert calls == [dict(purpose=purpose, origin_only=True)]
+
+
+def test_paper_baseline_inventory_enforces_origin_only_and_protocol_handoff(tmp_path, inventory):
+    path, payload, meta = inventory
+    meta.update(
+        dataset='survface',
+        training_dataset='survface',
+        evaluation_datasets=['survface'],
+        protocol_record={'images': 220888, 'policy': 'paper_full_fr_training_v1'},
+    )
+    meta['source_config']['dataset'] = {'num_classes': 5319}
+
+    payload['selection']['purpose'] = 'paper_baseline'
+    payload['selection']['reproduction_scope']['purpose'] = 'paper_baseline'
+    payload['selection']['reproduction_scope']['populations']['survface'] = {
+        'local_training': [5319, 220888],
+        'paper_training': [5319, 220888],
+        'counts_match': True,
+        'calibration_unseen_in_fr': False,
+    }
+    payload['selection']['rows'][0].update(
+        run_id='survface_arcface_full_fr_resize_only_s8972',
+        dataset='survface',
+        recipe='full_fr_resize_only',
+    )
+    row = payload['models'][0]
+    row.update(
+        run_id='survface_arcface_full_fr_resize_only_s8972',
+        dataset='survface',
+        training_dataset='survface',
+        evaluation_datasets=['survface'],
+        recipe='full_fr_resize_only',
+    )
+    path.write_text(json.dumps(payload), encoding='utf-8')
+
+    with pytest.raises(ValueError, match='calibration_unseen_in_fr=False'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad.yaml', purpose='paper_baseline', origin_only=False)
+
+    out = f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'paper_origin.yaml', purpose='paper_baseline', origin_only=True)
+    cfg = yaml.safe_load(out.read_text(encoding='utf-8'))
+    assert cfg['model_scope']['purpose'] == 'paper_baseline'
+    assert cfg['model_scope']['evaluation_phase'] == 'origin_reference'
+    assert 'paper_baseline_v1/handoff.json' in cfg['handoff'].replace('\\', '/')
+
+    proto_file = Path('F:/face_datasets/QMUL-SurvFace/protocols/paper_baseline_v1/5319_full_fr_v1/protocol.json')
+    if proto_file.exists():
+        from research.protocols.facex_handoff import load_protocol
+        proto, _ = load_protocol(proto_file)
+        assert proto['policy'] == 'paper_full_fr_training_v1'
+        assert proto['num_classes'] == 5319
+        assert proto['images'] == 220888
+
+
+def test_parent_control_requires_matching_lineage_and_origin_only(tmp_path, inventory, monkeypatch):
+    path, payload, meta = inventory
+    binding = dict(path='new_parent.pt', sha256='b'*64, reference=dict(path='old_parent.pt',sha256='a'*64))
+    scope = payload['selection']['reproduction_scope']
+    scope.update(purpose='diagnostic_control', parent_binding=binding, calibration_unseen_in_fr=False,
+                 populations={'survface': {'local_training':[5319,220888]}})
+    payload['selection']['purpose'] = 'diagnostic_control'
+    for row in (payload['selection']['rows'][0], payload['models'][0]):
+        row.update(run_id='survface_magface_control', dataset='survface', head='magface', recipe='full_fr_resize_only')
+    payload['models'][0].update(training_dataset='survface',evaluation_datasets=['survface'])
+    meta.update(dataset='survface',head='magface',parent_hash='b'*64,
+                execution_settings={'campaign': {'parent_binding':binding}},
+                protocol_record={'images':220888,'policy':'paper_full_fr_training_v1'})
+    meta['source_config'].update(dataset={'num_classes':5319},parent_hash='b'*64,training={'weight_decay':.0001})
+    path.write_text(json.dumps(payload),encoding='utf-8')
+    result = f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'control.yaml',purpose='diagnostic_control')
+    assert yaml.safe_load(result.read_text())['model_scope']['parent_binding'] == binding
+    monkeypatch.setattr(f,'register_facex_export',lambda *a: pytest.fail('Registration before validation'))
+    with pytest.raises(ValueError,match='origin_only'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad.yaml',purpose='diagnostic_control',origin_only=False)
+    meta['source_config']['training']['weight_decay'] = 0
+    with pytest.raises(ValueError,match='regularization'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad.yaml',purpose='diagnostic_control')
+    meta['source_config']['training']['weight_decay'] = .0001
+    meta['source_config']['parent_hash'] = 'c'*64
+    with pytest.raises(ValueError,match='lineage'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad.yaml',purpose='diagnostic_control')

@@ -226,3 +226,15 @@ results/lfw_pair_inputs_v1/**/.inprogress/
 !/publish/support/ucface_baseline_correction_20261115/
 /publish/support/ucface_baseline_correction_20261115/*
 !/publish/support/ucface_baseline_correction_20261115/verification.json
+
+# Parent regularization control: reviewed compact evidence only; raw runs stay on F:.
+!/publish/Parent_정규화대조_구현및초기실행_20261117_v1.md
+!/publish/support/parent_control_20261117/
+/publish/support/parent_control_20261117/*
+!/publish/support/parent_control_20261117/validation.json
+!/publish/support/parent_control_20261117/pilot_results.json
+!/publish/Parent_정규화대조_초기결과와후속실행_20261117_v1.md
+!/publish/Parent_정규화대조_중단복구_20261118_v1.md
+!/publish/support/parent_control_20261117/recovery_20261118.json
+!/publish/Parent_정규화대조_최종결과_20261120_v1.md
+!/publish/support/parent_control_20261117/final_results_20261120.json
