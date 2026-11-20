@@ -229,3 +229,11 @@ py -3.11 -m research.experiments.facex_inventory --inventory "완료 inventory.j
 ```
 
 CLI 역시 Origin만 기본으로 생성한다. Origin 확인 후 별도 압축 설정을 만들 때 `--with-compression`(`local_protocol_baseline` 전용)을 사용한다.
+
+## SurvFace MagFace 후속 학습의 weight decay 대조
+
+FaceX 03의 `CAMPAIGN="finetune_wd_zero_control"`은 완료된 WD=0 Parent로 SurvFace MagFace 한 개를 학습한다. 기준과 신규 모델은 같은 5,319명과 seed 8972를 쓰며, 후속 학습의 Adam weight decay가 각각 0.0001과 0.0이다. 계획 확인은 `EXECUTE=False`, 학습 시작은 `EXECUTE=True`로 실행한다.
+
+학습 완료 후 FaceX 04에서 같은 캠페인을 export한다. 이어서 ronbun 02와 03을 순서대로 실행한다. 02가 생성하는 `configs/finetune_wd_zero_v1_origin.yaml`을 03이 같은 출력 루트에서 읽는다. 04의 `REPORT_DIR`에는 03이 출력한 신규 경로를 지정하고 `REFERENCE_REPORT_DIR`에는 완료된 기준 보고서를 둔다. 다른 실험의 단일 보고서를 열 때는 `REFERENCE_REPORT_DIR=None`을 사용한다.
+
+대조표를 표시하기 전에 04는 양쪽 보고서에 고정된 모델 목록의 선택 행·원본 체크포인트 출처·export 가중치·모델 UID를 대조한다. 입력 manifest의 완료 상태·모델·population·변환을 확인하고 각 `image_hashes.jsonl` 파일의 SHA-256을 읽어 동일한 이미지와 순서인지 검증한다. 이 검사는 추출 시점의 기록을 사용하므로 원본 사진을 다시 디코딩할 필요가 없다. 표에서 읽을 값은 목표 FPIR 20%, 10%, 5%, 1%의 비압축 Test ROC TPIR@20과 기준 대비 변화량(%p)이다.

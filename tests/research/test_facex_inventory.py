@@ -193,7 +193,31 @@ def test_parent_control_requires_matching_lineage_and_origin_only(tmp_path, inve
     path.write_text(json.dumps(payload),encoding='utf-8')
     result = f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'control.yaml',purpose='diagnostic_control')
     assert yaml.safe_load(result.read_text())['model_scope']['parent_binding'] == binding
+    ft_control = dict(schema='facex-finetune-weight-decay-control-v1', purpose='diagnostic_control',
+                      changed_parameter='training.weight_decay', reference_value=0.0001, control_value=0.0,
+                      parent_sha256='b'*64, reference_sha256='d'*64)
+    scope['finetune_control'] = ft_control
+    meta['execution_settings']['campaign']['finetune_control'] = ft_control
+    meta['source_config']['training']['weight_decay'] = 0.0
+    path.write_text(json.dumps(payload),encoding='utf-8')
+    ft_out = f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'finetune_wd_zero_v1_origin.yaml',purpose='diagnostic_control')
+    assert yaml.safe_load(ft_out.read_text())['model_scope']['finetune_control'] == ft_control
     monkeypatch.setattr(f,'register_facex_export',lambda *a: pytest.fail('Registration before validation'))
+    meta['source_config']['training']['weight_decay'] = .0001
+    with pytest.raises(ValueError,match='regularization'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad_ft.yaml',purpose='diagnostic_control')
+    meta['source_config']['training']['weight_decay'] = 0.0
+    scope['finetune_control']['schema'] = 'wrong-schema'
+    path.write_text(json.dumps(payload),encoding='utf-8')
+    with pytest.raises(ValueError,match='provenance'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad_schema.yaml',purpose='diagnostic_control')
+    scope.pop('finetune_control')
+    meta['execution_settings']['campaign'].pop('finetune_control')
+    meta['source_config']['training']['weight_decay'] = .0001
+    path.write_text(json.dumps(payload),encoding='utf-8')
+    # Old parent_control inventory (without finetune_control) must never claim finetune_wd_zero output YAML.
+    with pytest.raises(ValueError,match='finetune_wd_zero'):
+        f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'finetune_wd_zero_v1_origin.yaml',purpose='diagnostic_control')
     with pytest.raises(ValueError,match='origin_only'):
         f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad.yaml',purpose='diagnostic_control',origin_only=False)
     meta['source_config']['training']['weight_decay'] = 0
@@ -203,3 +227,284 @@ def test_parent_control_requires_matching_lineage_and_origin_only(tmp_path, inve
     meta['source_config']['parent_hash'] = 'c'*64
     with pytest.raises(ValueError,match='lineage'):
         f.write_inventory_config(path,'baseline',tmp_path,tmp_path/'bad.yaml',purpose='diagnostic_control')
+
+
+@pytest.fixture
+def wd_reports(tmp_path, monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from research.experiments import facex_comparison as cmp
+    from research.experiments.facex_inputs import input_transform_from_metadata
+
+    alias = 'survface_magface_full_fr_resize_only_s8972'
+    parent_sha = '6' * 64
+    ref_sha = 'a' * 64
+    ctrl_sha = 'f' * 64
+    binding = dict(path='parent_wd0.pt', sha256=parent_sha, reference=dict(path='old.pt', sha256='3' * 64))
+    ft_control = dict(
+        schema='facex-finetune-weight-decay-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay',
+        reference_value=0.0001,
+        control_value=0.0,
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=ref_sha,
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+
+    def make_report(run_uid, uid, wd, *, include_ft=False, pop_hash='pop1', handoff_hash='ho1',
+                    tpir=0.2, fpir_override=None, mated=60423, drop_one=False):
+        policy = dict(method='resize_only', interpolation='bicubic', input_size=[112, 112],
+                      color='BGR', geometry='full_crop_stretch', face_detection='none')
+        preprocessing = {'alignment_policy': policy}
+        folder = tmp_path / f'{uid}-{pop_hash}'
+        folder.mkdir(exist_ok=True)
+        ledger = folder / 'image_hashes.jsonl'
+        ledger.write_text(json.dumps(dict(image_id='sample', sha256='b' * 64)) + '\n', encoding='utf-8')
+        snapshot = dict(status='completed', dataset='survface', embedding_dim=1024, model_uid=uid,
+                        population_hash=pop_hash, transform=input_transform_from_metadata({'preprocessing': preprocessing}),
+                        files={ledger.name: f.sha256_file(ledger)})
+        manifest_path = folder / 'manifest.json'
+        manifest_path.write_text(json.dumps(snapshot), encoding='utf-8')
+        (folder / 'COMPLETED').touch()
+        scope = dict(
+            purpose='diagnostic_control',
+            evaluation_phase='origin_reference',
+            calibration_unseen_in_fr=False,
+            parent_binding=copy.deepcopy(binding),
+            populations={'survface': {'local_training': [5319, 220888]}},
+        )
+        if include_ft:
+            scope['finetune_control'] = copy.deepcopy(ft_control)
+        manifest = dict(
+            status='completed',
+            run_uid=run_uid,
+            contract=dict(
+                config=dict(
+                    project_root=str(tmp_path),
+                    models={alias: dict(spec=f'{uid}.json')},
+                    model_scope=scope,
+                ),
+                inputs=dict(
+                    inputs={f'{alias}/survface': dict(path=str(folder), manifest_sha256=f.sha256_file(manifest_path))},
+                    identity=dict(
+                        models={alias: uid},
+                        datasets=['survface'],
+                        handoff=handoff_hash,
+                        populations={'survface': pop_hash},
+                    )
+                ),
+            ),
+        )
+        rates = [0.01, 0.05, 0.10] if drop_one else [0.01, 0.05, 0.10, 0.20]
+        metrics = pd.DataFrame([
+            dict(
+                dataset='survface',
+                compression_profile='origin_1024',
+                method='global_safe',
+                target_fpir=r,
+                model_uid=uid,
+                mated_count=mated,
+                non_mated_count=121736,
+                origin_test_roc_tpir_at_20=tpir,
+                origin_test_roc_fpir=fpir_override if fpir_override is not None else r * 0.99,
+                unknown_cosine_ge_095_count=10,
+            )
+            for r in rates
+        ])
+        meta = dict(
+            preprocessing=preprocessing,
+            dataset='survface',
+            head='magface',
+            seed=8972,
+            epochs=40,
+            parent_hash=parent_sha,
+            source_sha256=ctrl_sha if include_ft else ref_sha,
+            source_config=dict(parent_hash=parent_sha, training=dict(weight_decay=wd)),
+            execution_settings=dict(campaign=dict(
+                parent_binding=copy.deepcopy(binding),
+                **({'finetune_control': copy.deepcopy(ft_control)} if include_ft else {}),
+            )),
+        )
+        return dict(manifest=manifest, metrics=metrics), meta
+
+    ref_res, ref_meta = make_report('facex-ref', 'magface-ref', 0.0001, include_ft=False, tpir=0.003)
+    ctrl_res, ctrl_meta = make_report('facex-ctrl', 'magface-ctrl', 0.0, include_ft=True, tpir=0.25)
+    meta_by_uid = {'magface-ref': ref_meta, 'magface-ctrl': ctrl_meta}
+
+    monkeypatch.setattr(
+        cmp,
+        '_load_report_export_meta',
+        lambda manifest, a, expected_uid: (SimpleNamespace(model_uid=expected_uid), meta_by_uid[expected_uid]),
+    )
+    return make_report, ref_res, ctrl_res, meta_by_uid
+
+
+def test_compare_finetune_wd_zero_reports_verifies_provenance_and_rejects_past_reports(wd_reports):
+    from research.experiments import facex_comparison as cmp
+    make_report, ref_res, ctrl_res, meta_by_uid = wd_reports
+    ctrl_meta = meta_by_uid['magface-ctrl']
+    table = cmp.compare_finetune_wd_zero_reports(ref_res, ctrl_res)
+    assert len(table) == 4
+    assert list(table['target_fpir']) == [0.20, 0.10, 0.05, 0.01]
+    assert table.iloc[0]['ctrl_tpir_pct'] == pytest.approx(25.0)
+    assert table.iloc[0]['ucface_table_i_tpir_pct'] == pytest.approx(29.85)
+    with pytest.raises(ValueError, match='requires verified'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, ctrl_res, verify_exports=False)
+
+    # Reject past report lacking finetune_control provenance
+    bad_no_ft, _ = make_report('facex-other', 'magface-ctrl', 0.0001, include_ft=False)
+    with pytest.raises(ValueError, match='finetune_wd_zero_control provenance'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, bad_no_ft)
+
+    # Reject mismatched population hash
+    bad_pop, _ = make_report('facex-ctrl', 'magface-ctrl', 0.0, include_ft=True, pop_hash='pop2')
+    with pytest.raises(ValueError, match='population'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, bad_pop)
+
+    # Reject wrong weight_decay inside control export metadata
+    meta_by_uid['magface-ctrl'] = copy.deepcopy(ctrl_meta)
+    meta_by_uid['magface-ctrl']['source_config']['training']['weight_decay'] = 0.0001
+    with pytest.raises(ValueError, match='weight_decay=0.0'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, ctrl_res)
+    meta_by_uid['magface-ctrl'] = ctrl_meta
+
+    # Reject missing operating point or exceeded FPIR or mismatched cohort counts
+    bad_drop, _ = make_report('facex-ctrl', 'magface-ctrl', 0.0, include_ft=True, drop_one=True)
+    with pytest.raises(ValueError, match='four FPIR'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, bad_drop)
+    bad_fpir, _ = make_report('facex-ctrl', 'magface-ctrl', 0.0, include_ft=True, fpir_override=0.5)
+    with pytest.raises(ValueError, match='target FPIR'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, bad_fpir)
+    bad_mated, _ = make_report('facex-ctrl', 'magface-ctrl', 0.0, include_ft=True, mated=60000)
+    with pytest.raises(ValueError, match='cohort counts'):
+        cmp.compare_finetune_wd_zero_reports(ref_res, bad_mated)
+
+    # Verify against actual historical reports on disk if available (exact reproduction from v2 review)
+    real_ref = Path('F:/ronbun_results/facex_workflow/reports/facex-1587c845c7c2c5f137132e9c')
+    real_past = Path('F:/ronbun_results/facex_workflow/reports/facex-d4e520807eb04e6b5a376bfb')
+    if real_ref.is_dir() and real_past.is_dir():
+        from research.experiments.facex_workflow import read_results
+        with pytest.raises(ValueError, match='finetune_wd_zero_control provenance'):
+            cmp.compare_finetune_wd_zero_reports(read_results(real_ref), read_results(real_past))
+
+
+@pytest.mark.parametrize(('change', 'error'), [
+    ('missing_pin', 'pinned SurvFace input manifest'),
+    ('wrong_pin', 'input manifest SHA-256'),
+    ('incomplete', 'Incomplete SurvFace input'),
+    ('wrong_model', 'input model'),
+    ('wrong_population', 'population'),
+    ('unrecorded_ledger', 'image ledger'),
+    ('modified_ledger', 'image ledger'),
+    ('different_images', 'image ledgers differ'),
+    ('wrong_transform', 'transform differs from its export'),
+    ('different_transforms', 'input transforms differ'),
+])
+def test_wd_comparison_binds_actual_input_artifacts(wd_reports, change, error):
+    from research.experiments.facex_comparison import compare_finetune_wd_zero_reports
+    _, ref, ctrl, metadata = wd_reports
+    pins = ctrl['manifest']['contract']['inputs']['inputs']
+    entry = next(iter(pins.values()))
+    folder = Path(entry['path'])
+    manifest = folder / 'manifest.json'
+    snapshot = json.loads(manifest.read_bytes())
+    ledger = folder / 'image_hashes.jsonl'
+    if change == 'incomplete':
+        (folder / 'COMPLETED').unlink()
+    elif change == 'wrong_model':
+        snapshot['model_uid'] = 'magface-ref'
+    elif change == 'wrong_population':
+        snapshot['population_hash'] = 'other'
+    elif change == 'unrecorded_ledger':
+        del snapshot['files'][ledger.name]
+    elif change in ('modified_ledger', 'different_images'):
+        records = json.loads(ledger.read_bytes())
+        records['sha256'] = 'c' * 64  # same input ID and population, different image bytes
+        ledger.write_text(json.dumps(records) + '\n', encoding='utf-8')
+        if change == 'different_images':
+            snapshot['files'][ledger.name] = f.sha256_file(ledger)
+    elif change in ('wrong_transform', 'different_transforms'):
+        snapshot['transform']['interpolation'] = 'bilinear'
+        if change == 'different_transforms':
+            metadata['magface-ctrl']['preprocessing']['alignment_policy']['interpolation'] = 'bilinear'
+    manifest.write_text(json.dumps(snapshot), encoding='utf-8')
+    entry['manifest_sha256'] = f.sha256_file(manifest)
+    if change == 'wrong_pin':
+        entry['manifest_sha256'] = 'e' * 64
+    elif change == 'missing_pin':
+        pins.clear()
+    with pytest.raises(ValueError, match=error):
+        compare_finetune_wd_zero_reports(ref, ctrl)
+
+
+@pytest.mark.parametrize(('change', 'error'), [
+    (None, None), ('missing_pin', 'pinned model inventory'), ('wrong_pin', 'inventory SHA-256'),
+    ('old_scope', 'Inventory selection or scope'), ('duplicate_row', 'partial model inventory'),
+    ('wrong_alias', 'unplanned model'), ('outside_plan', 'selected plan'),
+    ('different_export', 'Inventory export path'), ('wrong_digest', 'Inventory export path or SHA-256'),
+    ('wrong_source', 'source checkpoint'), ('wrong_source_digest', 'source checkpoint'),
+    ('wrong_dataset', 'evaluation dataset'), ('extra_model', 'single inventory entry'), ('different_uid', 'Model spec UID'),
+])
+def test_wd_report_binds_inventory_to_model_spec_and_export(tmp_path, monkeypatch, change, error):
+    from research.embeddings import facex_zoo
+    from research.embeddings.manifests import write_model_spec
+    from research.experiments.facex_comparison import _load_report_export_meta
+
+    alias = 'survface_magface_full_fr_resize_only_s8972'
+    plan = dict(run_id=alias, dataset='survface', head='magface', recipe='full_fr_resize_only', seed=8972)
+    path = tmp_path / 'trained.pt'
+    path.write_bytes(b'weight fixture')
+    meta = dict(plan, sha256=f.sha256_file(path), parent_hash='1' * 64, source_sha256='2' * 64,
+                source_checkpoint=str(tmp_path / 'epoch40.pt'), feat_dim=1024,
+                source_config={'backbone': {'type': 'MobileFaceNet'}})
+    monkeypatch.setattr(facex_zoo, '_read_validated_export', lambda file: (Path(file), meta, {}))
+    spec = facex_zoo._spec_from_metadata(path, meta, 'rgb')
+    spec_path = write_model_spec(tmp_path / 'spec.json', spec)
+    scope = dict(purpose='diagnostic_control', finetune_control={'control_value': 0.0})
+    row = dict(plan, completed=True, export=str(path), sha256=meta['sha256'], source_sha256=meta['source_sha256'],
+               source_checkpoint=meta['source_checkpoint'], training_dataset='survface', evaluation_datasets=['survface'])
+    inventory = dict(schema='facex-model-inventory-v2', status='completed', models=[row],
+                     selection=dict(schema='facex-selection-v2', purpose='diagnostic_control',
+                                    reproduction_scope=copy.deepcopy(scope), rows=[plan]))
+    cfg = dict(project_root=str(tmp_path), model_scope={**scope, 'evaluation_phase': 'origin_reference'},
+               models={alias: dict(spec=spec_path.name, training_dataset='survface', evaluation_datasets=['survface'])})
+    uid = spec.model_uid
+    if change == 'old_scope':
+        del inventory['selection']['reproduction_scope']['finetune_control']
+    elif change == 'duplicate_row':
+        inventory['models'].append(row)
+    elif change == 'wrong_alias':
+        row['run_id'] = 'other'
+    elif change == 'outside_plan':
+        row['recipe'] = 'resize_only'
+    elif change == 'different_export':
+        other = tmp_path / 'other.pt'
+        other.write_bytes(path.read_bytes())
+        row['export'] = str(other)  # even a valid digest is insufficient for a different export path
+    elif change == 'wrong_digest':
+        row['sha256'] = 'e' * 64
+    elif change == 'wrong_source':
+        row['source_checkpoint'] = str(tmp_path / 'other_epoch40.pt')
+    elif change == 'wrong_source_digest':
+        row['source_sha256'] = 'c' * 64
+    elif change == 'wrong_dataset':
+        row['evaluation_datasets'] = ['lfw']
+    elif change == 'extra_model':
+        cfg['models']['extra'] = cfg['models'][alias]
+    elif change == 'different_uid':
+        uid = 'magface-other'
+    pinned = tmp_path / 'inventory.json'
+    pinned.write_text(json.dumps(inventory), encoding='utf-8')
+    if change != 'missing_pin':
+        cfg['model_inventory'] = dict(path=str(pinned), sha256='e' * 64 if change == 'wrong_pin' else f.sha256_file(pinned))
+    manifest = dict(contract=dict(config=cfg))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            _load_report_export_meta(manifest, alias, uid)
+    else:
+        assert _load_report_export_meta(manifest, alias, uid)[0].model_uid == spec.model_uid

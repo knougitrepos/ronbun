@@ -13,14 +13,36 @@ from research.runtime.hashing import sha256_file
 from research.runtime.storage import artifact_lock
 
 
+def completed_inventory_rows(inventory):
+    """Return the completed exports only when they cover the selected rows exactly once."""
+    if (inventory.get("schema") not in ("facex-model-inventory-v1", "facex-model-inventory-v2")
+            or inventory.get("status") != "completed"):
+        raise ValueError("A completed FaceX model inventory is required")
+    rows = inventory.get("models")
+    selection = inventory.get("selection")
+    planned = selection.get("rows") if isinstance(selection, dict) else None
+    if not isinstance(rows, list) or not isinstance(planned, list) or not rows or len(rows) != len(planned):
+        raise ValueError("Empty or partial model inventory")
+    if any(not isinstance(row, dict) or not isinstance(row.get("run_id"), str) or not row["run_id"]
+           for row in (*planned, *rows)):
+        raise ValueError("Inventory rows must identify their selected run")
+    expected = {row["run_id"]: row for row in planned}
+    actual_ids = {row["run_id"] for row in rows}
+    if len(expected) != len(planned) or len(actual_ids) != len(rows) or actual_ids != expected.keys():
+        raise ValueError("Duplicate or unplanned model in inventory")
+    for row in rows:
+        if row.get("completed") is not True or any(row.get(k) != v for k, v in expected[row["run_id"]].items()):
+            raise ValueError("Incomplete model or inventory differs from the selected plan")
+    return rows
+
+
 def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, purpose="local_protocol_baseline",
                            origin_only=True):
     if type(origin_only) is not bool:
         raise ValueError("origin_only must be a boolean")
     inventory_path = Path(inventory_path).resolve()
     inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
-    if inventory.get("schema") not in ("facex-model-inventory-v1", "facex-model-inventory-v2") or inventory.get("status") != "completed":
-        raise ValueError("A completed FaceX model inventory is required")
+    rows = completed_inventory_rows(inventory)
     if purpose not in ("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"):
         raise ValueError("This importer cannot certify exact UCFace reproduction")
     if purpose == "paper_baseline" and not origin_only:
@@ -42,17 +64,10 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 or scope.get("exact_ucface_reproduction") is not False
                 or scope.get("origin_comparison_required") is not True):
             raise ValueError("Inventory purpose/claim differs; UCFace reproduction is not certified")
-    rows = inventory["models"]
-    planned = inventory["selection"]["rows"]
-    if not rows or len(rows) != len(planned) or len({r["run_id"] for r in rows}) != len(rows):
-        raise ValueError("Empty, partial or duplicate model inventory")
-    expected = {r["run_id"]: r for r in planned}
     models, datasets = {}, []
     paper_survface = False
     # Validate every entry before registering any model.
     for row in rows:
-        if row["run_id"] not in expected or any(row.get(k) != v for k, v in expected[row["run_id"]].items()):
-            raise ValueError("Model inventory differs from the selected plan")
         if row["recipe"] == "arcface_continuous_margin" and purpose in ("local_protocol_baseline", "paper_baseline"):
             raise ValueError("continuous_margin must remain a diagnostic control")
         parent_control = purpose == "diagnostic_control" and scope.get("parent_binding")
@@ -60,7 +75,7 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             raise ValueError("Full 5,319-ID SurvFace recipes require purpose='paper_baseline'")
         if row["recipe"] in ("full_fr_resize_only", "full_fr_pfld_five_point_alignment") and not origin_only:
             raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
-        if row.get("completed") is not True or sha256_file(row["export"]) != row["sha256"]:
+        if sha256_file(row["export"]) != row["sha256"]:
             raise ValueError("Incomplete or modified model export")
         path, meta, _ = _read_validated_export(row["export"])
         ds = row["training_dataset"]
@@ -69,12 +84,35 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 or row["evaluation_datasets"] != [ds] or ds not in ("scface", "tinyface", "survface")):
             raise ValueError("Inventory lineage or evaluation scope differs")
         source = meta.get("source_config", {})
+        output_name = Path(output).name.lower()
+        if "finetune_wd_zero" in output_name and not scope.get("finetune_control"):
+            raise ValueError("finetune_wd_zero output config requires an inventory with finetune_control (training.weight_decay=0.0)")
         if parent_control:
             binding = scope["parent_binding"]
             actual_binding = meta.get("execution_settings", {}).get("campaign", {}).get("parent_binding")
+            ft_control = scope.get("finetune_control")
+            actual_ft_control = meta.get("execution_settings", {}).get("campaign", {}).get("finetune_control")
+            expected_wd = 0.0 if ft_control else 0.0001
+            if bool(ft_control) != bool(actual_ft_control):
+                raise ValueError("Fine-tune control provenance differs")
+            if ft_control:
+                if (
+                    ft_control != actual_ft_control
+                    or ft_control.get("schema") != "facex-finetune-weight-decay-control-v1"
+                    or ft_control.get("purpose") != "diagnostic_control"
+                    or ft_control.get("changed_parameter") != "training.weight_decay"
+                    or ft_control.get("reference_value") != 0.0001
+                    or ft_control.get("control_value") != 0.0
+                    or (ft_control.get("parent_sha256") and ft_control.get("parent_sha256") != binding.get("sha256"))
+                    or (ft_control.get("reference_sha256") and ft_control.get("reference_sha256") == row.get("source_sha256"))
+                ):
+                    raise ValueError("Fine-tune control provenance differs")
+                exec_wd = meta.get("execution_settings", {}).get("training", {}).get("weight_decay")
+                if exec_wd is not None and float(exec_wd) != 0.0:
+                    raise ValueError("Fine-tune control execution_settings weight_decay must be 0.0")
             if (binding != actual_binding or source.get("parent_hash") != binding.get("sha256")
                     or meta.get("parent_hash") != binding.get("sha256")
-                    or source.get("training", {}).get("weight_decay") != 0.0001):
+                    or source.get("training", {}).get("weight_decay") != expected_wd):
                 raise ValueError("Parent control lineage or unchanged fine-tune regularization differs")
             if row["recipe"] in ("full_fr_resize_only", "full_fr_pfld_five_point_alignment") and scope.get("calibration_unseen_in_fr") is not False:
                 raise ValueError("Full-FR Parent control must declare calibration_unseen_in_fr=False")
