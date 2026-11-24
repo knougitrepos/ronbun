@@ -77,7 +77,7 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
         if sha256_file(row["export"]) != row["sha256"]:
             raise ValueError("Incomplete or modified model export")
-        path, meta, _ = _read_validated_export(row["export"])
+        path, meta, state_dict = _read_validated_export(row["export"])
         ds = row["training_dataset"]
         if (ds != row["dataset"] or ds != meta["dataset"] or row["head"] != meta["head"]
                 or row["seed"] != meta["seed"] or row["source_sha256"] != meta["source_sha256"]
@@ -85,31 +85,144 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             raise ValueError("Inventory lineage or evaluation scope differs")
         source = meta.get("source_config", {})
         output_name = Path(output).name.lower()
-        if "finetune_wd_zero" in output_name and not scope.get("finetune_control"):
+        ft_control_scope = scope.get("finetune_control") if isinstance(scope, dict) else None
+        ft_schema_scope = ft_control_scope.get("schema") if isinstance(ft_control_scope, dict) else None
+        if "finetune_detach_margin" in output_name:
+            if ft_schema_scope != "facex-finetune-detach-margin-control-v1":
+                raise ValueError(
+                    "finetune_detach_margin output config requires an inventory with finetune_detach_margin_control provenance"
+                )
+        elif "finetune_wd_zero_freeze_bias" in output_name:
+            if ft_schema_scope != "facex-finetune-wd-zero-freeze-bias-control-v1":
+                raise ValueError(
+                    "finetune_wd_zero_freeze_bias output config requires an inventory with finetune_wd_zero_freeze_bias_control provenance"
+                )
+        elif "finetune_wd_zero" in output_name and ft_schema_scope != "facex-finetune-weight-decay-control-v1":
             raise ValueError("finetune_wd_zero output config requires an inventory with finetune_control (training.weight_decay=0.0)")
+        elif "finetune_output_bn" in output_name and ft_schema_scope != "facex-finetune-output-bn-control-v1":
+            raise ValueError("finetune_output_bn output config requires an inventory with finetune_output_bn_control provenance")
         if parent_control:
             binding = scope["parent_binding"]
             actual_binding = meta.get("execution_settings", {}).get("campaign", {}).get("parent_binding")
             ft_control = scope.get("finetune_control")
             actual_ft_control = meta.get("execution_settings", {}).get("campaign", {}).get("finetune_control")
-            expected_wd = 0.0 if ft_control else 0.0001
+            expected_wd = 0.0001
+            exec_heads_all = meta.get("execution_settings", {}).get("heads")
+            exec_mag = exec_heads_all.get("magface") if isinstance(exec_heads_all, dict) else None
+            has_detach = (
+                source.get("head", {}).get("detach_margin_norm") is True
+                or (isinstance(exec_mag, dict) and exec_mag.get("detach_margin_norm") is True)
+            )
             if bool(ft_control) != bool(actual_ft_control):
                 raise ValueError("Fine-tune control provenance differs")
             if ft_control:
                 if (
                     ft_control != actual_ft_control
-                    or ft_control.get("schema") != "facex-finetune-weight-decay-control-v1"
                     or ft_control.get("purpose") != "diagnostic_control"
-                    or ft_control.get("changed_parameter") != "training.weight_decay"
-                    or ft_control.get("reference_value") != 0.0001
-                    or ft_control.get("control_value") != 0.0
                     or (ft_control.get("parent_sha256") and ft_control.get("parent_sha256") != binding.get("sha256"))
                     or (ft_control.get("reference_sha256") and ft_control.get("reference_sha256") == row.get("source_sha256"))
                 ):
                     raise ValueError("Fine-tune control provenance differs")
-                exec_wd = meta.get("execution_settings", {}).get("training", {}).get("weight_decay")
-                if exec_wd is not None and float(exec_wd) != 0.0:
-                    raise ValueError("Fine-tune control execution_settings weight_decay must be 0.0")
+                schema = ft_control.get("schema")
+                exec_training = meta.get("execution_settings", {}).get("training", {})
+                source_training = source.get("training", {})
+                if schema != "facex-finetune-detach-margin-control-v1" and has_detach:
+                    raise ValueError("Non-detach-margin control export must not enable heads.magface.detach_margin_norm")
+                if schema == "facex-finetune-weight-decay-control-v1":
+                    if (
+                        ft_control.get("changed_parameter") != "training.weight_decay"
+                        or ft_control.get("reference_value") != 0.0001
+                        or ft_control.get("control_value") != 0.0
+                    ):
+                        raise ValueError("Fine-tune control provenance differs")
+                    expected_wd = 0.0
+                    exec_wd = exec_training.get("weight_decay")
+                    if exec_wd is not None and float(exec_wd) != 0.0:
+                        raise ValueError("Fine-tune control execution_settings weight_decay must be 0.0")
+                    if (
+                        exec_training.get("output_bn_freeze_bias") is True
+                        or exec_training.get("output_bn_weight_decay") is not None
+                        or source_training.get("output_bn_freeze_bias") is True
+                        or source_training.get("output_bn_weight_decay") is not None
+                    ):
+                        raise ValueError("WD=0 control export must not enable output_bn_freeze_bias or output_bn_weight_decay")
+                elif schema == "facex-finetune-output-bn-control-v1":
+                    import torch
+                    if (
+                        ft_control.get("changed_parameter") != "training.output_bn_freeze_bias+output_bn_weight_decay"
+                        or ft_control.get("reference_value") != {"weight_decay": 0.0001, "output_bn_freeze_bias": False, "output_bn_weight_decay": None}
+                        or ft_control.get("control_value") != {"weight_decay": 0.0001, "output_bn_freeze_bias": True, "output_bn_weight_decay": 0.0}
+                    ):
+                        raise ValueError("Fine-tune control provenance differs")
+                    if (
+                        (exec_training.get("weight_decay") is not None and float(exec_training.get("weight_decay")) != 0.0001)
+                        or exec_training.get("output_bn_freeze_bias") is not True
+                        or exec_training.get("output_bn_weight_decay") is None
+                        or float(exec_training.get("output_bn_weight_decay")) != 0.0
+                        or source_training.get("output_bn_freeze_bias") is not True
+                        or source_training.get("output_bn_weight_decay") != 0.0
+                    ):
+                        raise ValueError("Output BN control export requires weight_decay=0.0001, output_bn_freeze_bias=True, and output_bn_weight_decay=0.0")
+                    bn_bias = state_dict.get("bn.bias")
+                    if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+                        raise ValueError("Output BN control export must retain bn.bias frozen at exact zero")
+                elif schema == "facex-finetune-wd-zero-freeze-bias-control-v1":
+                    import torch
+                    if (
+                        ft_control.get("changed_parameter") != "training.weight_decay+output_bn_freeze_bias"
+                        or ft_control.get("reference_value") != {"weight_decay": 0.0001, "output_bn_freeze_bias": False}
+                        or ft_control.get("control_value") != {"weight_decay": 0.0, "output_bn_freeze_bias": True}
+                    ):
+                        raise ValueError("Fine-tune control provenance differs")
+                    expected_wd = 0.0
+                    exec_wd = exec_training.get("weight_decay")
+                    if (
+                        (exec_wd is not None and float(exec_wd) != 0.0)
+                        or exec_training.get("output_bn_freeze_bias") is not True
+                        or exec_training.get("output_bn_weight_decay") is not None
+                        or source_training.get("output_bn_freeze_bias") is not True
+                        or source_training.get("output_bn_weight_decay") is not None
+                    ):
+                        raise ValueError(
+                            "WD=0 + freeze-bias control export requires weight_decay=0.0, output_bn_freeze_bias=True, and output_bn_weight_decay=None"
+                        )
+                    bn_bias = state_dict.get("bn.bias")
+                    if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+                        raise ValueError("WD=0 + freeze-bias control export must retain bn.bias frozen at exact zero")
+                elif schema == "facex-finetune-detach-margin-control-v1":
+                    import torch
+                    if (
+                        ft_control.get("changed_parameter")
+                        != "training.weight_decay+output_bn_freeze_bias+heads.magface.detach_margin_norm"
+                        or ft_control.get("reference_value")
+                        != {"weight_decay": 0.0001, "output_bn_freeze_bias": False, "detach_margin_norm": False}
+                        or ft_control.get("control_value")
+                        != {"weight_decay": 0.0, "output_bn_freeze_bias": True, "detach_margin_norm": True}
+                    ):
+                        raise ValueError("Fine-tune control provenance differs")
+                    expected_wd = 0.0
+                    exec_wd = exec_training.get("weight_decay")
+                    if (
+                        (exec_wd is not None and float(exec_wd) != 0.0)
+                        or exec_training.get("output_bn_freeze_bias") is not True
+                        or exec_training.get("output_bn_weight_decay") is not None
+                        or source_training.get("output_bn_freeze_bias") is not True
+                        or source_training.get("output_bn_weight_decay") is not None
+                        or source.get("head", {}).get("detach_margin_norm") is not True
+                        or (isinstance(exec_heads_all, dict) and (not isinstance(exec_mag, dict) or exec_mag.get("detach_margin_norm") is not True))
+                    ):
+                        raise ValueError(
+                            "Detach-margin control export requires weight_decay=0.0, output_bn_freeze_bias=True, output_bn_weight_decay=None, and detach_margin_norm=True"
+                        )
+                    bn_bias = state_dict.get("bn.bias")
+                    if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+                        raise ValueError("Detach-margin control export must retain bn.bias frozen at exact zero")
+                else:
+                    raise ValueError("Fine-tune control provenance differs")
+            else:
+                source_training = source.get("training", {})
+                if source_training.get("output_bn_freeze_bias") is True or source_training.get("output_bn_weight_decay") is not None or has_detach:
+                    raise ValueError("Fine-tune control provenance differs")
             if (binding != actual_binding or source.get("parent_hash") != binding.get("sha256")
                     or meta.get("parent_hash") != binding.get("sha256")
                     or source.get("training", {}).get("weight_decay") != expected_wd):
@@ -119,6 +232,8 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
         if (row["head"] == "arcface" and purpose in ("local_protocol_baseline", "paper_baseline")
                 and source.get("head", {}).get("margin_am") != 0):
             raise ValueError("Baseline export must retain ArcFace margin_am=0")
+        if ft_schema_scope != "facex-finetune-detach-margin-control-v1" and source.get("head", {}).get("detach_margin_norm") is True:
+            raise ValueError("Non-detach-margin export must not enable heads.magface.detach_margin_norm")
         if not legacy:
             declared = scope.get("populations", {}).get(ds, {}).get("local_training", [])
             if (len(declared) != 2 or declared[0] != source.get("dataset", {}).get("num_classes")

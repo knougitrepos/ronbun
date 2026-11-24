@@ -337,8 +337,67 @@ def _survface_input_snapshot(manifest, alias, model_uid, export_meta):
     return digest, transform
 
 
-def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify_exports=True):
-    """Compare verified WD=0 Parent fine-tune weight_decay 0.0001 (reference) vs 0.0 (control) Origin test ROC."""
+_WD_ZERO_SCHEMA = "facex-finetune-weight-decay-control-v1"
+_OUTPUT_BN_SCHEMA = "facex-finetune-output-bn-control-v1"
+_WD_ZERO_FREEZE_BIAS_SCHEMA = "facex-finetune-wd-zero-freeze-bias-control-v1"
+_DETACH_MARGIN_SCHEMA = "facex-finetune-detach-margin-control-v1"
+
+
+def _read_export_weights(spec):
+    from research.embeddings.facex_zoo import _read_validated_export
+
+    _, _, state_dict = _read_validated_export(spec.checkpoint.path)
+    return state_dict
+
+
+def _valid_finetune_control_spec(ft_control, ctrl_binding, expected_schema):
+    if (
+        not isinstance(ft_control, dict)
+        or ft_control.get("schema") != expected_schema
+        or ft_control.get("purpose") != "diagnostic_control"
+        or ft_control.get("parent_sha256") != ctrl_binding.get("sha256")
+    ):
+        return False
+    if expected_schema == _WD_ZERO_SCHEMA:
+        return (
+            ft_control.get("changed_parameter") == "training.weight_decay"
+            and ft_control.get("reference_value") == 0.0001
+            and ft_control.get("control_value") == 0.0
+        )
+    if expected_schema == _OUTPUT_BN_SCHEMA:
+        return (
+            ft_control.get("changed_parameter") == "training.output_bn_freeze_bias+output_bn_weight_decay"
+            and ft_control.get("reference_value")
+            == {"weight_decay": 0.0001, "output_bn_freeze_bias": False, "output_bn_weight_decay": None}
+            and ft_control.get("control_value")
+            == {"weight_decay": 0.0001, "output_bn_freeze_bias": True, "output_bn_weight_decay": 0.0}
+        )
+    if expected_schema == _WD_ZERO_FREEZE_BIAS_SCHEMA:
+        return (
+            ft_control.get("changed_parameter") == "training.weight_decay+output_bn_freeze_bias"
+            and ft_control.get("reference_value") == {"weight_decay": 0.0001, "output_bn_freeze_bias": False}
+            and ft_control.get("control_value") == {"weight_decay": 0.0, "output_bn_freeze_bias": True}
+        )
+    if expected_schema == _DETACH_MARGIN_SCHEMA:
+        return (
+            ft_control.get("changed_parameter")
+            == "training.weight_decay+output_bn_freeze_bias+heads.magface.detach_margin_norm"
+            and ft_control.get("reference_value")
+            == {"weight_decay": 0.0001, "output_bn_freeze_bias": False, "detach_margin_norm": False}
+            and ft_control.get("control_value")
+            == {"weight_decay": 0.0, "output_bn_freeze_bias": True, "detach_margin_norm": True}
+        )
+    return False
+
+
+def _validate_survface_control_pair(
+    reference_result,
+    control_result,
+    *,
+    expected_schema,
+    schema_label,
+    verify_exports=True,
+):
     if verify_exports is not True:
         raise ValueError("The fine-tune WD comparison requires verified model and input artifacts")
     alias = "survface_magface_full_fr_resize_only_s8972"
@@ -365,15 +424,9 @@ def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify
         or ctrl_scope.get("populations", {}).get("survface", {}).get("local_training") != [5319, 220888]
         or not isinstance(ctrl_binding, dict)
         or len(str(ctrl_binding.get("sha256", ""))) != 64
-        or not isinstance(ft_control, dict)
-        or ft_control.get("schema") != "facex-finetune-weight-decay-control-v1"
-        or ft_control.get("purpose") != "diagnostic_control"
-        or ft_control.get("changed_parameter") != "training.weight_decay"
-        or ft_control.get("reference_value") != 0.0001
-        or ft_control.get("control_value") != 0.0
-        or ft_control.get("parent_sha256") != ctrl_binding.get("sha256")
+        or not _valid_finetune_control_spec(ft_control, ctrl_binding, expected_schema)
     ):
-        raise ValueError("Control report does not match verified finetune_wd_zero_control provenance")
+        raise ValueError(f"Control report does not match verified {schema_label} provenance")
 
     ctrl_models = ctrl_inputs.get("models", {})
     if list(ctrl_models) != [alias] or ctrl_inputs.get("datasets") != ["survface"]:
@@ -407,9 +460,14 @@ def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify
     ):
         raise ValueError("Reference and control reports differ in handoff or SurvFace test population hash")
 
-    _, ctrl_meta = _load_report_export_meta(ctrl_manifest, alias, ctrl_uid)
+    ctrl_spec, ctrl_meta = _load_report_export_meta(ctrl_manifest, alias, ctrl_uid)
     _, ref_meta = _load_report_export_meta(ref_manifest, alias, ref_uid_expected)
-    for meta, expected_wd, expected_control in ((ctrl_meta, 0.0, ft_control), (ref_meta, 0.0001, None)):
+    expected_ctrl_wd = (
+        0.0
+        if expected_schema in (_WD_ZERO_SCHEMA, _WD_ZERO_FREEZE_BIAS_SCHEMA, _DETACH_MARGIN_SCHEMA)
+        else 0.0001
+    )
+    for meta, expected_wd, expected_control in ((ctrl_meta, expected_ctrl_wd, ft_control), (ref_meta, 0.0001, None)):
         source = meta["source_config"]
         campaign = meta["execution_settings"]["campaign"]
         if (meta.get("epochs") != 40 or meta.get("parent_hash") != ctrl_binding["sha256"]
@@ -417,6 +475,97 @@ def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify
                 or source.get("training", {}).get("weight_decay") != expected_wd
                 or campaign.get("parent_binding") != ctrl_binding or campaign.get("finetune_control") != expected_control):
             raise ValueError(f"Export fails WD=0 Parent / fine-tune weight_decay={expected_wd} verification")
+    ctrl_src_tr = ctrl_meta["source_config"].get("training", {})
+    ctrl_exec_tr = ctrl_meta["execution_settings"].get("training")
+    ref_src_tr = ref_meta["source_config"].get("training", {})
+    ctrl_src_head = ctrl_meta["source_config"].get("head", {})
+    ref_src_head = ref_meta["source_config"].get("head", {})
+    ctrl_exec_heads = ctrl_meta["execution_settings"].get("heads")
+    ctrl_exec_mag = ctrl_exec_heads.get("magface") if isinstance(ctrl_exec_heads, dict) else None
+    has_ctrl_detach = (
+        ctrl_src_head.get("detach_margin_norm") is True
+        or (isinstance(ctrl_exec_mag, dict) and ctrl_exec_mag.get("detach_margin_norm") is True)
+    )
+    if expected_schema != _DETACH_MARGIN_SCHEMA and has_ctrl_detach:
+        raise ValueError("Non-detach-margin control export must not enable heads.magface.detach_margin_norm")
+    if ref_src_head.get("detach_margin_norm") is True:
+        raise ValueError("Reference baseline export must not enable heads.magface.detach_margin_norm")
+    if expected_schema == _OUTPUT_BN_SCHEMA:
+        import torch
+
+        if (
+            ctrl_src_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_src_tr.get("output_bn_weight_decay") != 0.0
+            or ref_src_tr.get("output_bn_freeze_bias") is True
+            or ref_src_tr.get("output_bn_weight_decay") is not None
+        ):
+            raise ValueError("Export fails output BN control source_config regularization verification")
+        if isinstance(ctrl_exec_tr, dict) and (
+            (ctrl_exec_tr.get("weight_decay") is not None and float(ctrl_exec_tr.get("weight_decay")) != 0.0001)
+            or ctrl_exec_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_exec_tr.get("output_bn_weight_decay") is None
+            or float(ctrl_exec_tr.get("output_bn_weight_decay")) != 0.0
+        ):
+            raise ValueError("Export fails output BN control execution_settings regularization verification")
+        state_dict = _read_export_weights(ctrl_spec)
+        bn_bias = state_dict.get("bn.bias")
+        if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+            raise ValueError("Output BN control export weights must retain bn.bias frozen at exact zero")
+    elif expected_schema == _WD_ZERO_FREEZE_BIAS_SCHEMA:
+        import torch
+
+        if (
+            ctrl_src_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_src_tr.get("output_bn_weight_decay") is not None
+            or ref_src_tr.get("output_bn_freeze_bias") is True
+            or ref_src_tr.get("output_bn_weight_decay") is not None
+        ):
+            raise ValueError("Export fails WD=0 + freeze-bias control source_config regularization verification")
+        if isinstance(ctrl_exec_tr, dict) and (
+            (ctrl_exec_tr.get("weight_decay") is not None and float(ctrl_exec_tr.get("weight_decay")) != 0.0)
+            or ctrl_exec_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_exec_tr.get("output_bn_weight_decay") is not None
+        ):
+            raise ValueError("Export fails WD=0 + freeze-bias control execution_settings regularization verification")
+        state_dict = _read_export_weights(ctrl_spec)
+        bn_bias = state_dict.get("bn.bias")
+        if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+            raise ValueError("WD=0 + freeze-bias control export weights must retain bn.bias frozen at exact zero")
+    elif expected_schema == _DETACH_MARGIN_SCHEMA:
+        import torch
+
+        if (
+            ctrl_src_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_src_tr.get("output_bn_weight_decay") is not None
+            or ctrl_src_head.get("detach_margin_norm") is not True
+            or ref_src_tr.get("output_bn_freeze_bias") is True
+            or ref_src_tr.get("output_bn_weight_decay") is not None
+        ):
+            raise ValueError("Export fails detach-margin control source_config verification")
+        if isinstance(ctrl_exec_tr, dict) and (
+            (ctrl_exec_tr.get("weight_decay") is not None and float(ctrl_exec_tr.get("weight_decay")) != 0.0)
+            or ctrl_exec_tr.get("output_bn_freeze_bias") is not True
+            or ctrl_exec_tr.get("output_bn_weight_decay") is not None
+        ):
+            raise ValueError("Export fails detach-margin control execution_settings regularization verification")
+        if isinstance(ctrl_exec_heads, dict) and (
+            not isinstance(ctrl_exec_mag, dict) or ctrl_exec_mag.get("detach_margin_norm") is not True
+        ):
+            raise ValueError("Export fails detach-margin control execution_settings detach_margin_norm verification")
+        state_dict = _read_export_weights(ctrl_spec)
+        bn_bias = state_dict.get("bn.bias")
+        if bn_bias is None or torch.count_nonzero(bn_bias).item() != 0:
+            raise ValueError("Detach-margin control export weights must retain bn.bias frozen at exact zero")
+    elif (
+        ctrl_src_tr.get("output_bn_freeze_bias") is True
+        or ctrl_src_tr.get("output_bn_weight_decay") is not None
+        or (
+            isinstance(ctrl_exec_tr, dict)
+            and (ctrl_exec_tr.get("output_bn_freeze_bias") is True or ctrl_exec_tr.get("output_bn_weight_decay") is not None)
+        )
+    ):
+        raise ValueError("WD=0 control export must not carry output BN freeze/split parameters")
+
     if ref_meta["source_sha256"] != ref_sha_expected or ctrl_meta["source_sha256"] == ref_sha_expected:
         raise ValueError("Evaluated exports do not match the pinned reference checkpoint and a distinct control")
 
@@ -429,16 +578,231 @@ def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify
 
     ref_roc = survface_origin_roc_table(reference_result, expected_model_uid=ref_uid_expected)
     ctrl_roc = survface_origin_roc_table(control_result, expected_model_uid=ctrl_uid)
-    paired_roc = ref_roc.merge(ctrl_roc, on="target_fpir", suffixes=("_ref_wd0001", "_ctrl_wd0"), validate="one_to_one")
     for key in ("mated_count", "non_mated_count"):
-        if (paired_roc[f"{key}_ref_wd0001"].to_numpy() != paired_roc[f"{key}_ctrl_wd0"].to_numpy()).any():
+        ref_vals = ref_roc.sort_values("target_fpir")[key].to_numpy()
+        ctrl_vals = ctrl_roc.sort_values("target_fpir")[key].to_numpy()
+        if (ref_vals != ctrl_vals).any():
             raise ValueError("Reference and control test cohort counts differ")
+    return dict(
+        ref_uid=ref_uid_expected,
+        ctrl_uid=ctrl_uid,
+        ctrl_source_sha256=ctrl_meta["source_sha256"],
+        ledger=ref_ledger,
+        transform=ref_transform,
+        handoff=ctrl_inputs["handoff"],
+        population=ctrl_inputs["populations"]["survface"],
+        ref_roc=ref_roc,
+        ctrl_roc=ctrl_roc,
+    )
+
+
+def compare_finetune_wd_zero_reports(reference_result, control_result, *, verify_exports=True):
+    """Compare verified WD=0 Parent fine-tune weight_decay 0.0001 (reference) vs 0.0 (control) Origin test ROC."""
+    verified = _validate_survface_control_pair(
+        reference_result,
+        control_result,
+        expected_schema=_WD_ZERO_SCHEMA,
+        schema_label="finetune_wd_zero_control",
+        verify_exports=verify_exports,
+    )
+    paired_roc = verified["ref_roc"].merge(
+        verified["ctrl_roc"],
+        on="target_fpir",
+        suffixes=("_ref_wd0001", "_ctrl_wd0"),
+        validate="one_to_one",
+    )
     paired_roc["ref_tpir_pct"] = paired_roc["origin_test_roc_tpir_at_20_ref_wd0001"] * 100.0
     paired_roc["ctrl_tpir_pct"] = paired_roc["origin_test_roc_tpir_at_20_ctrl_wd0"] * 100.0
     paired_roc["ctrl_minus_ref_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ref_tpir_pct"]
     paired_roc["ucface_table_i_tpir_pct"] = paired_roc["target_fpir"].map(UCFACE_TABLE_I_REFERENCE["magface"]["survface"])
     paired_roc["ctrl_minus_ucface_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ucface_table_i_tpir_pct"]
     return paired_roc.sort_values("target_fpir", ascending=False).reset_index(drop=True)
+
+
+def _merge_extra_control_roc(
+    paired_roc,
+    base_validated,
+    control_result,
+    reference_result,
+    extra_result,
+    *,
+    expected_schema,
+    schema_label,
+    prefix,
+    distinct_label,
+    verify_exports=True,
+):
+    extra = _validate_survface_control_pair(
+        reference_result,
+        extra_result,
+        expected_schema=expected_schema,
+        schema_label=schema_label,
+        verify_exports=verify_exports,
+    )
+    if (
+        extra_result.get("manifest", {}).get("run_uid") == control_result.get("manifest", {}).get("run_uid")
+        or extra["ctrl_uid"] == base_validated["ctrl_uid"]
+        or extra["ctrl_source_sha256"] == base_validated["ctrl_source_sha256"]
+    ):
+        raise ValueError(f"{distinct_label} report must represent a distinct model from primary control")
+    if extra["ledger"] != base_validated["ledger"] or extra["transform"] != base_validated["transform"]:
+        raise ValueError(f"{distinct_label} and primary control reports differ in SurvFace image ledger or input transform")
+    extra_roc = extra["ctrl_roc"].rename(columns={
+        "model_uid": f"model_uid_{prefix}",
+        "mated_count": f"mated_count_{prefix}",
+        "non_mated_count": f"non_mated_count_{prefix}",
+        "origin_test_roc_tpir_at_20": f"origin_test_roc_tpir_at_20_{prefix}",
+        "origin_test_roc_fpir": f"origin_test_roc_fpir_{prefix}",
+        "unknown_cosine_ge_095_count": f"unknown_cosine_ge_095_count_{prefix}",
+    })
+    merged = paired_roc.merge(extra_roc, on="target_fpir", validate="one_to_one")
+    merged[f"{prefix}_tpir_pct"] = merged[f"origin_test_roc_tpir_at_20_{prefix}"] * 100.0
+    merged[f"ctrl_minus_{prefix}_pp"] = merged["ctrl_tpir_pct"] - merged[f"{prefix}_tpir_pct"]
+    return merged
+
+
+def compare_finetune_output_bn_reports(reference_result, control_result, *, wd_zero_result=None, verify_exports=True):
+    """Compare verified WD=0 Parent fine-tune baseline (0.0001) vs frozen-zero output BN bias & bn.weight WD=0 Origin test ROC."""
+    obn = _validate_survface_control_pair(
+        reference_result,
+        control_result,
+        expected_schema=_OUTPUT_BN_SCHEMA,
+        schema_label="finetune_output_bn_control",
+        verify_exports=verify_exports,
+    )
+    paired_roc = obn["ref_roc"].merge(
+        obn["ctrl_roc"],
+        on="target_fpir",
+        suffixes=("_ref_wd0001", "_ctrl_output_bn"),
+        validate="one_to_one",
+    )
+    paired_roc["ref_tpir_pct"] = paired_roc["origin_test_roc_tpir_at_20_ref_wd0001"] * 100.0
+    paired_roc["ctrl_tpir_pct"] = paired_roc["origin_test_roc_tpir_at_20_ctrl_output_bn"] * 100.0
+    paired_roc["ctrl_minus_ref_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ref_tpir_pct"]
+    if wd_zero_result is not None:
+        try:
+            paired_roc = _merge_extra_control_roc(
+                paired_roc,
+                obn,
+                control_result,
+                reference_result,
+                wd_zero_result,
+                expected_schema=_WD_ZERO_SCHEMA,
+                schema_label="finetune_wd_zero_control",
+                prefix="wd0",
+                distinct_label="WD=0 control",
+                verify_exports=verify_exports,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            if "WD=0 control" in msg and "primary control" in msg:
+                raise ValueError("WD=0 control report must represent a distinct model from output BN control") from exc
+            if "image ledger or input transform" in msg:
+                raise ValueError("WD=0 and output BN reports differ in SurvFace image ledger or input transform") from exc
+            raise
+    paired_roc["ucface_table_i_tpir_pct"] = paired_roc["target_fpir"].map(UCFACE_TABLE_I_REFERENCE["magface"]["survface"])
+    paired_roc["ctrl_minus_ucface_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ucface_table_i_tpir_pct"]
+    return paired_roc.sort_values("target_fpir", ascending=False).reset_index(drop=True)
+
+
+def _compare_four_way_finetune_reports(
+    reference_result,
+    control_result,
+    *,
+    expected_schema,
+    schema_label,
+    ctrl_suffix,
+    wd_zero_result=None,
+    output_bn_result=None,
+    verify_exports=True,
+):
+    validated = _validate_survface_control_pair(
+        reference_result,
+        control_result,
+        expected_schema=expected_schema,
+        schema_label=schema_label,
+        verify_exports=verify_exports,
+    )
+    paired_roc = validated["ref_roc"].merge(
+        validated["ctrl_roc"],
+        on="target_fpir",
+        suffixes=("_ref_wd0001", ctrl_suffix),
+        validate="one_to_one",
+    )
+    paired_roc["ref_tpir_pct"] = paired_roc["origin_test_roc_tpir_at_20_ref_wd0001"] * 100.0
+    paired_roc["ctrl_tpir_pct"] = paired_roc[f"origin_test_roc_tpir_at_20{ctrl_suffix}"] * 100.0
+    paired_roc["ctrl_minus_ref_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ref_tpir_pct"]
+    if wd_zero_result is not None:
+        paired_roc = _merge_extra_control_roc(
+            paired_roc,
+            validated,
+            control_result,
+            reference_result,
+            wd_zero_result,
+            expected_schema=_WD_ZERO_SCHEMA,
+            schema_label="finetune_wd_zero_control",
+            prefix="wd0",
+            distinct_label="WD=0 control",
+            verify_exports=verify_exports,
+        )
+    if output_bn_result is not None:
+        paired_roc = _merge_extra_control_roc(
+            paired_roc,
+            validated,
+            control_result,
+            reference_result,
+            output_bn_result,
+            expected_schema=_OUTPUT_BN_SCHEMA,
+            schema_label="finetune_output_bn_control",
+            prefix="output_bn",
+            distinct_label="Output BN control",
+            verify_exports=verify_exports,
+        )
+    paired_roc["ucface_table_i_tpir_pct"] = paired_roc["target_fpir"].map(UCFACE_TABLE_I_REFERENCE["magface"]["survface"])
+    paired_roc["ctrl_minus_ucface_pp"] = paired_roc["ctrl_tpir_pct"] - paired_roc["ucface_table_i_tpir_pct"]
+    return paired_roc.sort_values("target_fpir", ascending=False).reset_index(drop=True)
+
+
+def compare_finetune_wd_zero_freeze_bias_reports(
+    reference_result,
+    control_result,
+    *,
+    wd_zero_result=None,
+    output_bn_result=None,
+    verify_exports=True,
+):
+    """Compare verified WD=0 Parent fine-tune WD=0 + frozen-zero output BN bias vs reference, Stage 1, Stage 2, and UCFace Table I."""
+    return _compare_four_way_finetune_reports(
+        reference_result,
+        control_result,
+        expected_schema=_WD_ZERO_FREEZE_BIAS_SCHEMA,
+        schema_label="finetune_wd_zero_freeze_bias_control",
+        ctrl_suffix="_ctrl_wd0_freeze_bias",
+        wd_zero_result=wd_zero_result,
+        output_bn_result=output_bn_result,
+        verify_exports=verify_exports,
+    )
+
+
+def compare_finetune_detach_margin_reports(
+    reference_result,
+    control_result,
+    *,
+    wd_zero_result=None,
+    output_bn_result=None,
+    verify_exports=True,
+):
+    """Compare verified WD=0 Parent fine-tune Stage 3 + detach_margin_norm vs reference, Stage 1, Stage 2, and UCFace Table I."""
+    return _compare_four_way_finetune_reports(
+        reference_result,
+        control_result,
+        expected_schema=_DETACH_MARGIN_SCHEMA,
+        schema_label="finetune_detach_margin_control",
+        ctrl_suffix="_ctrl_detach_margin",
+        wd_zero_result=wd_zero_result,
+        output_bn_result=output_bn_result,
+        verify_exports=verify_exports,
+    )
 
 
 if __name__ == "__main__":

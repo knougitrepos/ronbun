@@ -508,3 +508,593 @@ def test_wd_report_binds_inventory_to_model_spec_and_export(tmp_path, monkeypatc
             _load_report_export_meta(manifest, alias, uid)
     else:
         assert _load_report_export_meta(manifest, alias, uid)[0].model_uid == spec.model_uid
+
+
+def test_output_bn_control_inventory_registration_and_rejections(tmp_path, inventory, monkeypatch):
+    import torch
+
+    path, payload, meta = inventory
+    binding = dict(path='new_parent.pt', sha256='b' * 64, reference=dict(path='old_parent.pt', sha256='a' * 64))
+    ft_control = dict(
+        schema='facex-finetune-output-bn-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.output_bn_freeze_bias+output_bn_weight_decay',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'output_bn_weight_decay': None},
+        control_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+        parent_sha256='b' * 64,
+        reference_sha256='d' * 64,
+    )
+    scope = payload['selection']['reproduction_scope']
+    scope.update(
+        purpose='diagnostic_control',
+        parent_binding=binding,
+        calibration_unseen_in_fr=False,
+        populations={'survface': {'local_training': [5319, 220888]}},
+        finetune_control=copy.deepcopy(ft_control),
+    )
+    payload['selection']['purpose'] = 'diagnostic_control'
+    for row in (payload['selection']['rows'][0], payload['models'][0]):
+        row.update(run_id='survface_magface_full_fr_resize_only_s8972', dataset='survface', head='magface', recipe='full_fr_resize_only')
+    payload['models'][0].update(training_dataset='survface', evaluation_datasets=['survface'])
+    meta.update(
+        dataset='survface',
+        head='magface',
+        parent_hash='b' * 64,
+        execution_settings={
+            'campaign': {'parent_binding': copy.deepcopy(binding), 'finetune_control': copy.deepcopy(ft_control)},
+            'training': {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+        },
+        protocol_record={'images': 220888, 'policy': 'paper_full_fr_training_v1'},
+    )
+    meta['source_config'].update(
+        dataset={'num_classes': 5319},
+        parent_hash='b' * 64,
+        training={'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+    )
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    weights = {'bn.bias': torch.zeros(1024)}
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    out = f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_output_bn_v1_origin.yaml', purpose='diagnostic_control')
+    loaded_cfg = yaml.safe_load(out.read_text(encoding='utf-8'))
+    assert loaded_cfg['model_scope']['finetune_control'] == ft_control
+
+    # Nonzero or missing bn.bias must be rejected.
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {'bn.bias': torch.ones(4)}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'missing_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    # Wrong regularization settings or YAML filename guard must be rejected.
+    meta['source_config']['training']['output_bn_freeze_bias'] = False
+    with pytest.raises(ValueError, match='output_bn_freeze_bias=True'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_reg.yaml', purpose='diagnostic_control')
+    meta['source_config']['training']['output_bn_freeze_bias'] = True
+
+    meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0001
+    with pytest.raises(ValueError, match='output_bn_weight_decay=0.0'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_exec.yaml', purpose='diagnostic_control')
+    meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0
+
+    scope.pop('finetune_control')
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    with pytest.raises(ValueError, match='finetune_output_bn'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_output_bn_v1_origin.yaml', purpose='diagnostic_control')
+
+
+def test_compare_finetune_output_bn_reports_two_and_three_way_and_rejections(wd_reports, monkeypatch):
+    import torch
+    from research.experiments import facex_comparison as cmp
+
+    make_report, ref_res, wd0_res, meta_by_uid = wd_reports
+    obn_res, obn_meta = make_report('facex-obn', 'magface-obn', 0.0001, include_ft=False, tpir=0.22)
+    binding = copy.deepcopy(wd0_res['manifest']['contract']['config']['model_scope']['parent_binding'])
+    parent_sha = binding['sha256']
+    obn_ft = dict(
+        schema='facex-finetune-output-bn-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.output_bn_freeze_bias+output_bn_weight_decay',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'output_bn_weight_decay': None},
+        control_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=obn_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    obn_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['source_sha256'] = '9' * 64
+    obn_meta['source_config']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    obn_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['execution_settings']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    meta_by_uid['magface-obn'] = obn_meta
+
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    two_way = cmp.compare_finetune_output_bn_reports(ref_res, obn_res)
+    assert list(two_way['target_fpir']) == [0.20, 0.10, 0.05, 0.01]
+    assert two_way.iloc[0]['ctrl_tpir_pct'] == pytest.approx(22.0)
+    assert two_way.iloc[0]['ref_tpir_pct'] == pytest.approx(0.3)
+    assert 'wd0_tpir_pct' not in two_way.columns
+
+    three_way = cmp.compare_finetune_output_bn_reports(ref_res, obn_res, wd_zero_result=wd0_res)
+    assert three_way.iloc[0]['wd0_tpir_pct'] == pytest.approx(25.0)
+    assert three_way.iloc[0]['ctrl_minus_wd0_pp'] == pytest.approx(-3.0)
+    assert three_way.iloc[0]['ucface_table_i_tpir_pct'] == pytest.approx(29.85)
+
+    # Reject nonzero or missing bn.bias in exported weights.
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.tensor([0.1, 0.0])})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    # Reject wrong schema or metadata drift.
+    with pytest.raises(ValueError, match='finetune_output_bn_control provenance'):
+        cmp.compare_finetune_output_bn_reports(ref_res, wd0_res)
+    obn_meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0001
+    with pytest.raises(ValueError, match='output BN control execution_settings'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res)
+    obn_meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0
+    obn_meta['source_config']['training']['output_bn_freeze_bias'] = False
+    with pytest.raises(ValueError, match='output BN control source_config'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res)
+    obn_meta['source_config']['training']['output_bn_freeze_bias'] = True
+
+    # Reject passing same report as both wd_zero and output_bn.
+    with pytest.raises(ValueError, match='finetune_wd_zero_control provenance'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res, wd_zero_result=obn_res)
+
+    # Reject mismatched input transforms between wd_zero and output_bn.
+    bad_tf_wd0, bad_tf_meta = make_report('facex-wd0-badtf', 'magface-wd0-badtf', 0.0, include_ft=True, tpir=0.25)
+    meta_by_uid['magface-wd0-badtf'] = bad_tf_meta
+    bad_tf_entry = next(iter(bad_tf_wd0['manifest']['contract']['inputs']['inputs'].values()))
+    bad_tf_dir = Path(bad_tf_entry['path'])
+    bad_tf_snap = json.loads((bad_tf_dir / 'manifest.json').read_bytes())
+    bad_tf_snap['transform']['interpolation'] = 'bilinear'
+    (bad_tf_dir / 'manifest.json').write_text(json.dumps(bad_tf_snap), encoding='utf-8')
+    bad_tf_entry['manifest_sha256'] = f.sha256_file(bad_tf_dir / 'manifest.json')
+    bad_tf_meta['preprocessing']['alignment_policy']['interpolation'] = 'bilinear'
+    with pytest.raises(ValueError, match='input transforms differ'):
+        cmp.compare_finetune_output_bn_reports(ref_res, obn_res, wd_zero_result=bad_tf_wd0)
+
+
+def test_wd_zero_freeze_bias_control_inventory_registration_and_rejections(tmp_path, inventory, monkeypatch):
+    import torch
+
+    path, payload, meta = inventory
+    binding = dict(path='new_parent.pt', sha256='b' * 64, reference=dict(path='old_parent.pt', sha256='a' * 64))
+    ft_control = dict(
+        schema='facex-finetune-wd-zero-freeze-bias-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True},
+        parent_sha256='b' * 64,
+        reference_sha256='d' * 64,
+    )
+    scope = payload['selection']['reproduction_scope']
+    scope.update(
+        purpose='diagnostic_control',
+        parent_binding=binding,
+        calibration_unseen_in_fr=False,
+        populations={'survface': {'local_training': [5319, 220888]}},
+        finetune_control=copy.deepcopy(ft_control),
+    )
+    payload['selection']['purpose'] = 'diagnostic_control'
+    for row in (payload['selection']['rows'][0], payload['models'][0]):
+        row.update(run_id='survface_magface_full_fr_resize_only_s8972', dataset='survface', head='magface', recipe='full_fr_resize_only')
+    payload['models'][0].update(training_dataset='survface', evaluation_datasets=['survface'])
+    meta.update(
+        dataset='survface',
+        head='magface',
+        parent_hash='b' * 64,
+        execution_settings={
+            'campaign': {'parent_binding': copy.deepcopy(binding), 'finetune_control': copy.deepcopy(ft_control)},
+            'training': {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None},
+        },
+        protocol_record={'images': 220888, 'policy': 'paper_full_fr_training_v1'},
+    )
+    meta['source_config'].update(
+        dataset={'num_classes': 5319},
+        parent_hash='b' * 64,
+        training={'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None},
+    )
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    weights = {'bn.bias': torch.zeros(1024)}
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    out = f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_wd_zero_freeze_bias_v1_origin.yaml', purpose='diagnostic_control')
+    loaded_cfg = yaml.safe_load(out.read_text(encoding='utf-8'))
+    assert loaded_cfg['model_scope']['finetune_control'] == ft_control
+
+    # Substring guard: finetune_wd_zero_v1_origin.yaml must reject Stage-3 schema, and vice versa.
+    with pytest.raises(ValueError, match='finetune_wd_zero output config requires'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_wd_zero_v1_origin.yaml', purpose='diagnostic_control')
+
+    # Nonzero or missing bn.bias must be rejected.
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {'bn.bias': torch.ones(4)}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'missing_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    # Wrong weight_decay, output_bn_freeze_bias, or non-None output_bn_weight_decay must be rejected.
+    meta['source_config']['training']['weight_decay'] = 0.0001
+    with pytest.raises(ValueError, match='regularization differs'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_wd.yaml', purpose='diagnostic_control')
+    meta['source_config']['training']['weight_decay'] = 0.0
+
+    meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0
+    with pytest.raises(ValueError, match='output_bn_weight_decay=None'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_exec_obn.yaml', purpose='diagnostic_control')
+    meta['execution_settings']['training']['output_bn_weight_decay'] = None
+
+    meta['source_config']['training']['output_bn_freeze_bias'] = False
+    with pytest.raises(ValueError, match='output_bn_freeze_bias=True'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'bad_src_freeze.yaml', purpose='diagnostic_control')
+    meta['source_config']['training']['output_bn_freeze_bias'] = True
+
+    # Stage-1 schema must reject Stage-3 filename AND reject output_bn_freeze_bias=True.
+    wd0_control = dict(
+        schema='facex-finetune-weight-decay-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay',
+        reference_value=0.0001,
+        control_value=0.0,
+        parent_sha256='b' * 64,
+        reference_sha256='d' * 64,
+    )
+    scope['finetune_control'] = copy.deepcopy(wd0_control)
+    meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(wd0_control)
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    with pytest.raises(ValueError, match='finetune_wd_zero_freeze_bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_wd_zero_freeze_bias_v1_origin.yaml', purpose='diagnostic_control')
+    with pytest.raises(ValueError, match='output_bn_freeze_bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_wd_zero_v1_origin.yaml', purpose='diagnostic_control')
+
+
+def test_compare_finetune_wd_zero_freeze_bias_reports_two_three_four_way_and_rejections(wd_reports, monkeypatch):
+    import torch
+    from research.experiments import facex_comparison as cmp
+
+    make_report, ref_res, wd0_res, meta_by_uid = wd_reports
+    wzb_res, wzb_meta = make_report('facex-wzb', 'magface-wzb', 0.0, include_ft=False, tpir=0.27)
+    obn_res, obn_meta = make_report('facex-obn', 'magface-obn', 0.0001, include_ft=False, tpir=0.14)
+    binding = copy.deepcopy(wd0_res['manifest']['contract']['config']['model_scope']['parent_binding'])
+    parent_sha = binding['sha256']
+
+    wzb_ft = dict(
+        schema='facex-finetune-wd-zero-freeze-bias-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=wzb_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    wzb_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(wzb_ft)
+    wzb_meta['source_sha256'] = '7' * 64
+    wzb_meta['source_config']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    wzb_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(wzb_ft)
+    wzb_meta['execution_settings']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    meta_by_uid['magface-wzb'] = wzb_meta
+
+    obn_ft = dict(
+        schema='facex-finetune-output-bn-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.output_bn_freeze_bias+output_bn_weight_decay',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'output_bn_weight_decay': None},
+        control_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=obn_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    obn_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['source_sha256'] = '9' * 64
+    obn_meta['source_config']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    obn_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['execution_settings']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    meta_by_uid['magface-obn'] = obn_meta
+
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    two_way = cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
+    assert list(two_way['target_fpir']) == [0.20, 0.10, 0.05, 0.01]
+    assert two_way.iloc[0]['ctrl_tpir_pct'] == pytest.approx(27.0)
+    assert two_way.iloc[0]['ref_tpir_pct'] == pytest.approx(0.3)
+    assert 'wd0_tpir_pct' not in two_way.columns
+    assert 'output_bn_tpir_pct' not in two_way.columns
+
+    three_way = cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res, wd_zero_result=wd0_res)
+    assert three_way.iloc[0]['wd0_tpir_pct'] == pytest.approx(25.0)
+    assert three_way.iloc[0]['ctrl_minus_wd0_pp'] == pytest.approx(2.0)
+    assert 'output_bn_tpir_pct' not in three_way.columns
+
+    four_way = cmp.compare_finetune_wd_zero_freeze_bias_reports(
+        ref_res, wzb_res, wd_zero_result=wd0_res, output_bn_result=obn_res
+    )
+    assert four_way.iloc[0]['wd0_tpir_pct'] == pytest.approx(25.0)
+    assert four_way.iloc[0]['output_bn_tpir_pct'] == pytest.approx(14.0)
+    assert four_way.iloc[0]['ctrl_minus_output_bn_pp'] == pytest.approx(13.0)
+    assert four_way.iloc[0]['ucface_table_i_tpir_pct'] == pytest.approx(29.85)
+
+    # Reject nonzero or missing bn.bias.
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.tensor([0.1, 0.0])})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    # Reject wrong schema or regularization drift.
+    with pytest.raises(ValueError, match='finetune_wd_zero_freeze_bias_control provenance'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, obn_res)
+    wzb_meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0
+    with pytest.raises(ValueError, match='WD=0 \\+ freeze-bias control execution_settings'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
+    wzb_meta['execution_settings']['training']['output_bn_weight_decay'] = None
+    wzb_meta['source_config']['training']['output_bn_freeze_bias'] = False
+    with pytest.raises(ValueError, match='WD=0 \\+ freeze-bias control source_config'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
+    wzb_meta['source_config']['training']['output_bn_freeze_bias'] = True
+
+    # Reject wrong schema in optional peer arguments.
+    with pytest.raises(ValueError, match='finetune_wd_zero_control provenance'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res, wd_zero_result=wzb_res)
+    with pytest.raises(ValueError, match='finetune_output_bn_control provenance'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res, output_bn_result=wd0_res)
+
+    # Reject mismatched input transforms across comparison arms.
+    bad_tf_wd0, bad_tf_meta = make_report('facex-wd0-badtf', 'magface-wd0-badtf', 0.0, include_ft=True, tpir=0.25)
+    meta_by_uid['magface-wd0-badtf'] = bad_tf_meta
+    bad_tf_entry = next(iter(bad_tf_wd0['manifest']['contract']['inputs']['inputs'].values()))
+    bad_tf_dir = Path(bad_tf_entry['path'])
+    bad_tf_snap = json.loads((bad_tf_dir / 'manifest.json').read_bytes())
+    bad_tf_snap['transform']['interpolation'] = 'bilinear'
+    (bad_tf_dir / 'manifest.json').write_text(json.dumps(bad_tf_snap), encoding='utf-8')
+    bad_tf_entry['manifest_sha256'] = f.sha256_file(bad_tf_dir / 'manifest.json')
+    bad_tf_meta['preprocessing']['alignment_policy']['interpolation'] = 'bilinear'
+    with pytest.raises(ValueError, match='input transforms differ'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res, wd_zero_result=bad_tf_wd0)
+
+
+def test_write_inventory_config_accepts_finetune_detach_margin_and_rejects_violations(tmp_path, inventory, monkeypatch):
+    import torch
+
+    path, payload, meta = inventory
+    binding = dict(path='new_parent.pt', sha256='b' * 64, reference=dict(path='old_parent.pt', sha256='a' * 64))
+    ft_control = dict(
+        schema='facex-finetune-detach-margin-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias+heads.magface.detach_margin_norm',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'detach_margin_norm': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'detach_margin_norm': True},
+        parent_sha256='b' * 64,
+        reference_sha256='d' * 64,
+    )
+    scope = payload['selection']['reproduction_scope']
+    scope.update(
+        purpose='diagnostic_control',
+        parent_binding=binding,
+        calibration_unseen_in_fr=False,
+        populations={'survface': {'local_training': [5319, 220888]}},
+        finetune_control=copy.deepcopy(ft_control),
+    )
+    payload['selection']['purpose'] = 'diagnostic_control'
+    for row in (payload['selection']['rows'][0], payload['models'][0]):
+        row.update(run_id='survface_magface_full_fr_resize_only_s8972', dataset='survface', head='magface', recipe='full_fr_resize_only')
+    payload['models'][0].update(training_dataset='survface', evaluation_datasets=['survface'])
+    meta.update(
+        dataset='survface',
+        head='magface',
+        parent_hash='b' * 64,
+        execution_settings={
+            'campaign': {'parent_binding': copy.deepcopy(binding), 'finetune_control': copy.deepcopy(ft_control)},
+            'training': {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None},
+            'heads': {'magface': {'detach_margin_norm': True}},
+        },
+        protocol_record={'images': 220888, 'policy': 'paper_full_fr_training_v1'},
+    )
+    meta['source_config'].update(
+        dataset={'num_classes': 5319},
+        parent_hash='b' * 64,
+        head={'detach_margin_norm': True},
+        training={'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None},
+    )
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    weights = {'bn.bias': torch.zeros(1024)}
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    out = f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_detach_margin_v1_origin.yaml', purpose='diagnostic_control')
+    loaded_cfg = yaml.safe_load(out.read_text(encoding='utf-8'))
+    assert loaded_cfg['model_scope']['finetune_control'] == ft_control
+
+    # Substring guards must separate B-1 from Stage 1 and Stage 3 filenames.
+    for other in ('finetune_wd_zero_v1_origin.yaml', 'finetune_wd_zero_freeze_bias_v1_origin.yaml'):
+        with pytest.raises(ValueError, match='provenance|training.weight_decay=0.0'):
+            f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / other, purpose='diagnostic_control')
+
+    # Reject nonzero/missing bn.bias, wrong regularization, or False/missing detach_margin_norm.
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {'bn.bias': torch.ones(4)}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'dm_bad_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, {}))
+    with pytest.raises(ValueError, match='bn.bias'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'dm_miss_bias.yaml', purpose='diagnostic_control')
+    monkeypatch.setattr(f, '_read_validated_export', lambda p: (Path(p), meta, weights))
+
+    meta['source_config']['head']['detach_margin_norm'] = False
+    with pytest.raises(ValueError, match='detach_margin_norm=True'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'dm_bad_src_head.yaml', purpose='diagnostic_control')
+    meta['source_config']['head']['detach_margin_norm'] = True
+
+    meta['execution_settings']['heads']['magface']['detach_margin_norm'] = False
+    with pytest.raises(ValueError, match='detach_margin_norm=True'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'dm_bad_exec_head.yaml', purpose='diagnostic_control')
+    meta['execution_settings']['heads']['magface']['detach_margin_norm'] = True
+
+    meta['execution_settings']['training']['output_bn_weight_decay'] = 0.0
+    with pytest.raises(ValueError, match='output_bn_weight_decay=None'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'dm_bad_obn.yaml', purpose='diagnostic_control')
+    meta['execution_settings']['training']['output_bn_weight_decay'] = None
+
+    # Stage 3 schema must reject B-1 filename AND reject leaked detach_margin_norm=True.
+    wzb_ft = dict(
+        schema='facex-finetune-wd-zero-freeze-bias-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True},
+        parent_sha256='b' * 64,
+        reference_sha256='d' * 64,
+    )
+    scope['finetune_control'] = copy.deepcopy(wzb_ft)
+    meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(wzb_ft)
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    with pytest.raises(ValueError, match='finetune_detach_margin'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_detach_margin_v1_origin.yaml', purpose='diagnostic_control')
+    with pytest.raises(ValueError, match='detach_margin_norm'):
+        f.write_inventory_config(path, 'baseline', tmp_path, tmp_path / 'finetune_wd_zero_freeze_bias_v1_origin.yaml', purpose='diagnostic_control')
+
+
+def test_compare_finetune_detach_margin_reports_two_three_four_way_and_rejections(wd_reports, monkeypatch):
+    import torch
+    from research.experiments import facex_comparison as cmp
+
+    make_report, ref_res, wd0_res, meta_by_uid = wd_reports
+    dm_res, dm_meta = make_report('facex-dm', 'magface-dm', 0.0, include_ft=False, tpir=0.31)
+    wzb_res, wzb_meta = make_report('facex-wzb2', 'magface-wzb2', 0.0, include_ft=False, tpir=0.27)
+    obn_res, obn_meta = make_report('facex-obn2', 'magface-obn2', 0.0001, include_ft=False, tpir=0.14)
+    binding = copy.deepcopy(wd0_res['manifest']['contract']['config']['model_scope']['parent_binding'])
+    parent_sha = binding['sha256']
+
+    dm_ft = dict(
+        schema='facex-finetune-detach-margin-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias+heads.magface.detach_margin_norm',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'detach_margin_norm': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'detach_margin_norm': True},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=dm_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    dm_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(dm_ft)
+    dm_meta['source_sha256'] = '8' * 64
+    dm_meta['source_config']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    dm_meta['source_config']['head'] = {'detach_margin_norm': True}
+    dm_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(dm_ft)
+    dm_meta['execution_settings']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    dm_meta['execution_settings']['heads'] = {'magface': {'detach_margin_norm': True}}
+    meta_by_uid['magface-dm'] = dm_meta
+
+    wzb_ft = dict(
+        schema='facex-finetune-wd-zero-freeze-bias-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.weight_decay+output_bn_freeze_bias',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False},
+        control_value={'weight_decay': 0.0, 'output_bn_freeze_bias': True},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=wzb_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    wzb_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(wzb_ft)
+    wzb_meta['source_sha256'] = '7' * 64
+    wzb_meta['source_config']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    wzb_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(wzb_ft)
+    wzb_meta['execution_settings']['training'] = {'weight_decay': 0.0, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': None}
+    meta_by_uid['magface-wzb2'] = wzb_meta
+
+    obn_ft = dict(
+        schema='facex-finetune-output-bn-control-v1',
+        purpose='diagnostic_control',
+        changed_parameter='training.output_bn_freeze_bias+output_bn_weight_decay',
+        reference_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': False, 'output_bn_weight_decay': None},
+        control_value={'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0},
+        parent_sha256=parent_sha,
+        reference_selection='followup/selection.json',
+        reference_selection_sha256='4' * 64,
+        reference_checkpoint='followup/epoch_40.pt',
+        reference_sha256=obn_meta['source_sha256'],
+        reference_model_uid='magface-ref',
+        reference_report='F:/ronbun_results/facex_workflow/reports/facex-ref',
+    )
+    obn_res['manifest']['contract']['config']['model_scope']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['source_sha256'] = '9' * 64
+    obn_meta['source_config']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    obn_meta['execution_settings']['campaign']['finetune_control'] = copy.deepcopy(obn_ft)
+    obn_meta['execution_settings']['training'] = {'weight_decay': 0.0001, 'output_bn_freeze_bias': True, 'output_bn_weight_decay': 0.0}
+    meta_by_uid['magface-obn2'] = obn_meta
+
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    two_way = cmp.compare_finetune_detach_margin_reports(ref_res, dm_res)
+    assert list(two_way['target_fpir']) == [0.20, 0.10, 0.05, 0.01]
+    assert two_way.iloc[0]['ctrl_tpir_pct'] == pytest.approx(31.0)
+    assert two_way.iloc[0]['ref_tpir_pct'] == pytest.approx(0.3)
+
+    three_way = cmp.compare_finetune_detach_margin_reports(ref_res, dm_res, wd_zero_result=wd0_res)
+    assert three_way.iloc[0]['ctrl_minus_wd0_pp'] == pytest.approx(6.0)
+
+    four_way = cmp.compare_finetune_detach_margin_reports(
+        ref_res, dm_res, wd_zero_result=wd0_res, output_bn_result=obn_res
+    )
+    assert four_way.iloc[0]['ctrl_minus_output_bn_pp'] == pytest.approx(17.0)
+    assert four_way.iloc[0]['ucface_table_i_tpir_pct'] == pytest.approx(29.85)
+
+    # Reject nonzero/missing bn.bias, wrong schema, or detach_margin_norm drift/leak.
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.tensor([0.1, 0.0])})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, dm_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {})
+    with pytest.raises(ValueError, match='bn.bias'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, dm_res)
+    monkeypatch.setattr(cmp, '_read_export_weights', lambda spec: {'bn.bias': torch.zeros(1024)})
+
+    with pytest.raises(ValueError, match='finetune_detach_margin_control provenance'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, wzb_res)
+
+    dm_meta['source_config']['head']['detach_margin_norm'] = False
+    with pytest.raises(ValueError, match='detach-margin control source_config'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, dm_res)
+    dm_meta['source_config']['head']['detach_margin_norm'] = True
+
+    dm_meta['execution_settings']['heads']['magface']['detach_margin_norm'] = False
+    with pytest.raises(ValueError, match='detach_margin_norm verification'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, dm_res)
+    dm_meta['execution_settings']['heads']['magface']['detach_margin_norm'] = True
+
+    with pytest.raises(ValueError, match='finetune_wd_zero_control provenance'):
+        cmp.compare_finetune_detach_margin_reports(ref_res, dm_res, wd_zero_result=dm_res)
+
+    # Reject leaked detach_margin_norm=True inside Stage 3 comparison.
+    wzb_meta['source_config']['head'] = {'detach_margin_norm': True}
+    with pytest.raises(ValueError, match='detach_margin_norm'):
+        cmp.compare_finetune_wd_zero_freeze_bias_reports(ref_res, wzb_res)
