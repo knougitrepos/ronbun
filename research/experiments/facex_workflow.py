@@ -95,6 +95,19 @@ def _models(config, handoff):
         from research.experiments.facex_inputs import input_transform_from_metadata
         transform = input_transform_from_metadata(meta)
         scope = evaluation_datasets(entry)
+        if meta.get("schema") == "facex-clean-export-v1":
+            model_scope = config.get("model_scope", {})
+            protocol_scope = meta.get("protocol_scope")
+            if (protocol_scope not in ("paper_table1", "calibration_study")
+                    or model_scope.get("protocol_scope") != protocol_scope
+                    or meta.get("origin_only") is not (protocol_scope == "paper_table1")):
+                raise ValueError("Select the clean model with its verified inventory protocol scope")
+            if meta.get("origin_only") and (
+                scope != {dataset} or model_scope.get("evaluation_phase") != "origin_reference"
+                or config.get("compression", {}).get(dataset) != [{"family": "origin"}]
+                or config.get("study", {}).get("stage", "baseline") != "baseline"
+            ):
+                raise ValueError("Paper Table I clean exports are restricted to uncompressed Origin evaluation")
         if transform.get("geometry_package") and scope != {dataset}:
             raise ValueError(f"Set evaluation_datasets to [{dataset}] for this alignment control")
         result[alias] = (spec, dataset)
@@ -338,14 +351,21 @@ def evaluate_survface(population, vectors, quality, codecs, config, *, details=N
     cal_mask = population.role.isin(["calibration_fit", "calibration_safety", "calibration_registered_probe"]).to_numpy()
     test_mask = population.role.isin(["test_registered_probe", "test_unknown_probe"]).to_numpy()
     cal_rows, test_rows = population.loc[cal_mask].reset_index(drop=True), population.loc[test_mask].reset_index(drop=True)
+    origin_only = config.get("model_scope", {}).get("protocol_scope") == "paper_table1"
     labels = cal_rows.role.map({"calibration_fit": "fit", "calibration_safety": "safety", "calibration_registered_probe": "fit"})
-    cg, cids = _gallery(population, vectors, "calibration_gallery", templates=True)
+    if not origin_only:
+        cg, cids = _gallery(population, vectors, "calibration_gallery", templates=True)
     tg, tids = _gallery(population, vectors, "test_gallery", templates=True)
     metrics, paired, models = [], [], []
     for profile, (family, codec, info) in codecs.items():
-        cal, space = rank_scores(vectors[cal_mask], cg, cal_rows.identity_id, cids, family=family, codec=codec)
-        test, _ = rank_scores(vectors[test_mask], tg, test_rows.identity_id, tids, family=family, codec=codec)
-        for frame, source, q in ((cal, cal_rows, quality[cal_mask]), (test, test_rows, quality[test_mask])):
+        if origin_only and family != "origin":
+            raise ValueError("Paper Table I scope requires uncompressed Origin")
+        test, space = rank_scores(vectors[test_mask], tg, test_rows.identity_id, tids, family=family, codec=codec)
+        frames = [(test, test_rows, quality[test_mask])]
+        if not origin_only:
+            cal, _ = rank_scores(vectors[cal_mask], cg, cal_rows.identity_id, cids, family=family, codec=codec)
+            frames.append((cal, cal_rows, quality[cal_mask]))
+        for frame, source, q in frames:
             frame["sample_id"], frame["identity_id"], frame["fiqa_score"] = source.image_id, source.identity_id, q
         for target in config["target_rates"]:
             if family == "origin":
@@ -360,6 +380,15 @@ def evaluate_survface(population, vectors, quality, codecs, config, *, details=N
                                   origin_test_roc_threshold=cutoff, unknown_cosine_ge_095_count=int((scores[~mated] >= .95).sum()))
             else:
                 diagnostic = {}
+            if origin_only:
+                metrics.append(dict(compression_profile=profile, score_space=space, method="origin_test_roc",
+                                    target_fpir=target, target_met_on_test=roc["realized_fpir"] <= target,
+                                    **roc, **diagnostic))
+                if details:
+                    test.assign(applied_threshold=cutoff, accepted=scores >= cutoff,
+                                genuine_accepted=genuine >= cutoff).to_csv(
+                        Path(details) / f"{profile}_origin_test_roc_{target}.csv", index=False)
+                continue
             common = dict(target_fpir=target, score_space=space, partition_labels=labels.to_numpy())
             fitted = {"global_safe": fit_global_threshold(cal, **common),
                       "continuous_fiqa": fit_continuous_threshold(cal, **common)}

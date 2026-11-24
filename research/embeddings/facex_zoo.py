@@ -76,6 +76,18 @@ def _read_validated_export(export_path: str | Path) -> tuple[Path, dict, dict]:
     before_publication = {k: v for k, v in metadata.items() if k not in {"sha256", "exported_file"}}
     if not isinstance(embedded, dict) or embedded != before_publication:
         raise ValueError("FaceX embedded metadata and sidecar disagree")
+    if metadata.get("schema") == "facex-clean-export-v1":
+        scope = metadata.get("protocol_scope")
+        if (scope not in ("paper_table1", "calibration_study")
+                or metadata.get("origin_only") is not (scope == "paper_table1")
+                or metadata.get("parent_sha256") != metadata.get("parent_hash")
+                or metadata.get("epochs") != 40):
+            raise ValueError("Clean FaceX export scope or epoch is invalid")
+        if metadata.get("dataset") == "survface":
+            population = metadata.get("protocol_record", {})
+            expected = (5319, 220888) if scope == "paper_table1" else (4255, 176205)
+            if (population.get("num_classes"), population.get("images")) != expected:
+                raise ValueError("Clean SurvFace export population contradicts its scope")
 
     config = metadata.get("source_config")
     if not isinstance(config, dict):

@@ -87,6 +87,21 @@ def test_survface_frozen_roles_and_paired_realized_rates():
     assert models["models"][1]["model"]["settings"]["safety_non_mated_count"] == 60
 
 
+def test_clean_paper_scope_emits_only_origin_roc_without_calibration_rows():
+    pop, vectors, quality = surv_fixture()
+    test = pop.role.str.startswith("test_")
+    codecs = {"origin_32": ("origin", None, dict(payload_bytes=128))}
+    config = dict(target_rates=[.2, .1, .05, .01], model_scope={"protocol_scope":"paper_table1"})
+    metrics, paired, models = evaluate_survface(pop[test], vectors[test], quality[test], codecs, config)
+    assert set(metrics.method) == {"origin_test_roc"}
+    assert len(metrics) == 4
+    assert metrics.origin_test_roc_fpir.le(metrics.target_fpir).all()
+    assert metrics.origin_test_roc_tpir_at_20.eq(1.).all()
+    assert paired.empty and not models["models"]
+    with pytest.raises(ValueError, match="uncompressed Origin"):
+        evaluate_survface(pop[test], vectors[test], quality[test], {"pq": ("pq", None, {})}, config)
+
+
 def test_scface_rank_has_all_three_distance_cohorts():
     pop, vectors, _ = surv_fixture()
     metrics, _, _ = evaluate_rank(pop, vectors, {"origin": ("origin", None, dict(payload_bytes=128))}, "scface")

@@ -42,6 +42,8 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
         raise ValueError("origin_only must be a boolean")
     inventory_path = Path(inventory_path).resolve()
     inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    if inventory.get("schema") == "facex-clean-inventory-v1":
+        return _write_clean_inventory(inventory_path, inventory, baseline_yaml, registry, output, purpose, origin_only)
     rows = completed_inventory_rows(inventory)
     if purpose not in ("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"):
         raise ValueError("This importer cannot certify exact UCFace reproduction")
@@ -64,7 +66,7 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 or scope.get("exact_ucface_reproduction") is not False
                 or scope.get("origin_comparison_required") is not True):
             raise ValueError("Inventory purpose/claim differs; UCFace reproduction is not certified")
-    models, datasets = {}, []
+    datasets = []
     paper_survface = False
     # Validate every entry before registering any model.
     for row in rows:
@@ -250,7 +252,53 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             datasets.append(ds)
     if paper_survface and not origin_only:
         raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
+    return _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output, origin_only)
+
+
+def _write_clean_inventory(path, inventory, baseline_yaml, registry, output, purpose, origin_only):
+    protocol_scope = inventory["protocol_scope"]
+    paper = protocol_scope == "paper_table1"
+    if (protocol_scope not in {"paper_table1", "calibration_study"}
+            or inventory.get("origin_only") is not paper
+            or purpose != ("paper_baseline" if paper else "local_protocol_baseline")
+            or paper and not origin_only):
+        raise ValueError("Clean inventory purpose or origin_only differs from its scope")
+    summary = path.parent / "summary.json"
+    digest = sha256_file(summary)
+    if (inventory["report_sha256"] != digest or (path.parent / "COMPLETED").read_text().strip() != digest):
+        raise ValueError("Clean inventory requires a verified completed report")
+    report = json.loads(summary.read_bytes())
+    declared = [dict(dataset=row["dataset"], head=row["head"], **row["export"])
+                for row in report["records"] if row["status"] == "completed" and row.get("export")]
+    if (report["status"] != "completed" or report["protocol_scope"] != protocol_scope
+            or report["matrix_status"] != inventory["matrix_status"] or declared != inventory["models"]
+            or not declared or len({row["run_id"] for row in declared}) != len(declared)
+            or len({row["parent_sha256"] for row in declared}) != 1):
+        raise ValueError("Clean inventory does not match the selected report")
+    rows, datasets = [], []
+    for row in declared:
+        checkpoint, meta, _ = _read_validated_export(row["path"])
+        if (meta.get("schema") != "facex-clean-export-v1" or meta.get("protocol_scope") != protocol_scope
+                or any(meta.get(key) != row[key] for key in (
+                    "dataset", "head", "sha256", "source_sha256", "parent_sha256", "seed", "run_id", "origin_only"
+                ))):
+            raise ValueError("Clean export differs from its inventory row")
+        if geometry := meta.get("input_geometry"):
+            if geometry.get("file") != "affine.csv" or sha256_file(checkpoint.parent / "affine.csv") != geometry["sha256"]:
+                raise ValueError("Clean export alignment package differs")
+        dataset = row["dataset"]
+        if dataset not in datasets:
+            datasets.append(dataset)
+        rows.append({**row, "export": str(checkpoint), "training_dataset": dataset, "evaluation_datasets": [dataset]})
+    scope = dict(purpose=purpose, protocol_scope=protocol_scope, exact_ucface_reproduction=False,
+                 origin_comparison_required=True, matrix_status=report["matrix_status"])
+    return _publish_config(path, rows, datasets, paper and "survface" in datasets,
+                           scope, baseline_yaml, registry, output, origin_only)
+
+
+def _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output, origin_only):
     cfg = copy.deepcopy(_config(baseline_yaml))
+    models = {}
     if paper_survface:
         candidate_handoff = Path(cfg["handoff"]).resolve().parent.parent / "paper_baseline_v1/handoff.json"
         if not candidate_handoff.is_file():

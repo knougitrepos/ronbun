@@ -54,6 +54,40 @@ def test_inventory_config_is_explicit_and_immutable(tmp_path, inventory):
     assert output.read_text() == 'different config'
 
 
+@pytest.mark.parametrize("scope, purpose, origin_only", [
+    ("paper_table1", "paper_baseline", True),
+    ("calibration_study", "local_protocol_baseline", False),
+])
+def test_clean_inventory_scope_keeps_published_lineage(tmp_path, inventory, scope, purpose, origin_only):
+    path, previous, meta = inventory
+    row = previous["models"][0]
+    ref = {k: row[k] for k in ("run_id", "seed", "sha256", "source_sha256")}
+    ref.update(path=row["export"], parent_sha256="b"*64, origin_only=scope == "paper_table1")
+    meta.update(schema="facex-clean-export-v1", protocol_scope=scope,
+                **{k:v for k,v in ref.items() if k != "path"})
+    report = dict(status="completed", matrix_status="partial", protocol_scope=scope,
+                  records=[dict(status="completed", dataset="scface", head="arcface", export=ref),
+                           dict(status="pending", dataset="tinyface", head="cosface")])
+    summary = tmp_path/"summary.json"
+    summary.write_text(json.dumps(report), encoding="utf-8")
+    digest = f.sha256_file(summary)
+    (tmp_path/"COMPLETED").write_text(digest, encoding="ascii")
+    record = dict(schema="facex-clean-inventory-v1", protocol_scope=scope, origin_only=ref["origin_only"],
+                  matrix_status="partial", report_sha256=digest, models=[dict(dataset="scface", head="arcface", **ref)])
+    path.write_text(json.dumps(record), encoding="utf-8")
+    args = (path, "baseline.yaml", tmp_path/"registry", tmp_path/"clean.yaml")
+    cfg = yaml.safe_load(f.write_inventory_config(*args, purpose=purpose, origin_only=origin_only).read_bytes())
+    assert cfg["model_scope"]["protocol_scope"] == scope
+    assert cfg["model_scope"]["matrix_status"] == "partial"
+    assert len(cfg["compression"]["scface"]) == (1 if origin_only else 2)
+    if scope == "paper_table1":
+        with pytest.raises(ValueError, match="origin_only"):
+            f.write_inventory_config(*args, purpose=purpose, origin_only=False)
+    meta["parent_sha256"] = "c"*64
+    with pytest.raises(ValueError, match="differs from its inventory"):
+        f.write_inventory_config(*args, purpose=purpose, origin_only=origin_only)
+
+
 @pytest.mark.parametrize('corruption', ['partial', 'duplicate', 'bytes', 'scope', 'head', 'geometry', 'margin', 'claim', 'population', 'images', 'purpose'])
 def test_inventory_rejects_invalid_artifacts_before_registration(tmp_path, monkeypatch, inventory, corruption):
     path, data, meta = inventory
