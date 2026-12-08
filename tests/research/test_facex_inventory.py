@@ -199,6 +199,20 @@ def test_selected_inventory_supports_exact_twenty_job_compression_plan(tmp_path)
                                       origin_only=False, include_pair_benchmarks=True)
     cfg, base = _config(output), _config(baseline)
     assert cfg["compression"] == base["compression"] and cfg["pairs"] == base["pairs"]
+    for dataset, images, pair_count in (("lfw", 13_233, 6_000), ("rfw", 40_607, 24_000)):
+        pair_cfg = cfg["pairs"][dataset]
+        pair_info = pair_cfg["pair_preprocessing"]
+        manifest = Path(pair_cfg["image_manifest"])
+        report = Path(pair_info["report"])
+        assert manifest.parent == report.parent and report.parent.name == "shared_v1_arc112"
+        assert Path(pair_cfg["pairs_file"]).parent.name == "shared_v1"
+        assert f.sha256_file(report) == pair_info["report_sha256"]
+        assert (report.parent / "COMPLETED").read_text().strip() == pair_info["report_sha256"]
+        facts = json.loads(report.read_bytes())
+        assert facts["status"] == "completed" and facts["policy"] == pair_info["policy"]
+        assert facts["files"]["image_manifest.csv"] == f.sha256_file(manifest)
+        assert facts["validation"]["verified_images"] == images
+        assert facts["validation"]["pair_endpoint_matches"] == 2 * pair_count
     assert len(cfg["models"]) == 12
     for spec in cfg["models"].values():
         ds = spec["training_dataset"]

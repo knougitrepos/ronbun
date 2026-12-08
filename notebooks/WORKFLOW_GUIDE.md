@@ -13,10 +13,30 @@ Python 모듈 변경 후 각 노트북의 커널을 재시작하고 첫 설정 �
 MODEL_INVENTORY = Path("F:/models/facex/selected/ucface_recipes_v1/inventories/a0d381e891e1daec6db2314abfb1a0ed85fbdd92c5118026d895deea965c27e6.json")
 ```
 
-1. **02**에서 기본 `CONFIG_PATH = PROJECT_ROOT / "configs/experiments/facex_workflow.yaml"`과 위 인벤토리를 사용한다. `INVENTORY_PURPOSE = "local_protocol_baseline"`, `INVENTORY_ORIGIN_ONLY = False`, `INVENTORY_INCLUDE_PAIR_BENCHMARKS = True`, `INVENTORY_CONFIG_PATH = None`, `DATASETS = None`, `PERSIST_ORIGIN_TO_DB = False`를 지정한다. `OUTPUT_ROOT = Path("F:/ronbun_results/facex_workflow")`, `MODEL_REGISTRY_ROOT = OUTPUT_ROOT / "registry"`를 사용한다. 실제 입력 준비 시 `EXECUTE = True`로 실행한다.
-2. **01**에서 `CONFIG_PATH = Path("F:/ronbun_results/facex_workflow/configs/local_protocol_baseline_38729d44114a_compression_with_pairs.yaml")`, `DATASETS = None`, `CHECK_ROLE_IMAGE_HASHES = False`를 지정한다. 데이터셋별 4개 모델과 총 20개 작업을 확인한다. SurvFace 모델 4개는 SurvFace·LFW·RFW에서 각각 평가한다. 정렬된 TinyFace와 SCFace 모델은 각 4개를 자기 데이터셋에서 평가한다.
+1. **02**에서 기본 `CONFIG_PATH = PROJECT_ROOT / "configs/experiments/facex_workflow.yaml"`과 위 인벤토리를 사용한다. `INVENTORY_PURPOSE = "local_protocol_baseline"`, `INVENTORY_ORIGIN_ONLY = False`, `INVENTORY_INCLUDE_PAIR_BENCHMARKS = True`, `DATASETS = None`, `PERSIST_ORIGIN_TO_DB = False`를 지정한다. `OUTPUT_ROOT = Path("F:/ronbun_results/facex_workflow")`, `MODEL_REGISTRY_ROOT = OUTPUT_ROOT / "registry"`를 사용한다. `INVENTORY_CONFIG_PATH = OUTPUT_ROOT / "configs/local_protocol_baseline_38729d44114a_compression_with_pairs_arc112.yaml"`로 정렬 입력 설정을 구분한다. 실제 입력 준비 시 `EXECUTE = True`로 실행한다.
+2. **01**에서 `CONFIG_PATH = Path("F:/ronbun_results/facex_workflow/configs/local_protocol_baseline_38729d44114a_compression_with_pairs_arc112.yaml")`, `DATASETS = None`, `CHECK_ROLE_IMAGE_HASHES = False`를 지정한다. 데이터셋별 4개 모델과 총 20개 작업을 확인한다. SurvFace 모델 4개는 SurvFace·LFW·RFW에서 각각 평가한다. 정렬된 TinyFace와 SCFace 모델은 각 4개를 자기 데이터셋에서 평가한다.
 3. **03**에서 01과 같은 `CONFIG_PATH`, 02와 같은 `OUTPUT_ROOT`, `DATASETS = None`, `STUDY_STAGE = "baseline"`, `BASELINE_REPORT = None`, `KEEP_RAW_RESULTS = True`, `EXECUTE = True`를 지정한다. 상세 CSV 보존 시 04에서 사후 진단을 볼 수 있다.
 4. **04**에서 `REPORT_DIR`에 03이 출력한 정확한 `report_dir`을 지정한다. `REFERENCE_REPORT_DIR`, `WD_ZERO_REPORT_DIR`, `OUTPUT_BN_REPORT_DIR`는 모두 `None`으로 둔다.
+
+## LFW·RFW 전이 입력의 정렬 출처
+
+기본 YAML의 `pairs.lfw`와 `pairs.rfw`는 각각 데이터셋의 `protocols/shared_v1_arc112/image_manifest.csv`를 사용한다. 두 매니페스트는 원본 행·열·ID를 유지하면서 `image_path`에 정렬된 112×112 PNG를 지정한다. RFW의 `storage_kind`와 `archive_member`는 원본 JPEG의 메타데이터이며, 실제 입력은 `image_path`에서 읽는다. 공식 쌍 파일은 `shared_v1`에서 읽으므로 6,000개 LFW 쌍과 24,000개 RFW 쌍의 양쪽 ID, 레이블, fold가 보존된다.
+
+| 데이터셋 | YAML의 `pair_preprocessing.policy` | 완료 이미지 | `report.json` SHA-256 |
+| --- | --- | ---: | --- |
+| LFW | `pfld_center144_five_point_arc112_v1` | 13,233 | `b023e78d2a767efb77571a6b920d13c7da78a256bf73cd0032de307269fdff3e` |
+| RFW | `rfw_official_five_point_arc112_v1` | 40,607 | `2ca8d2d3e3f01bd94d068e3291b377c9fd586394a24c933084b9ec519386bb07` |
+
+LFW는 250×250 deepfunneled JPEG의 중앙 144×144에서 PFLD로 5점을 검출하고 원본 좌표로 환산한다. RFW는 공식 loose JPEG 아카이브의 5점을 사용한다. 두 경로 모두 원본 JPEG에서 ArcFace 표준 5점으로 유사변환하고, cubic 보간과 검은색 경계로 PNG를 저장한다. 모델 설정의 `resize_only`는 02가 이미 정렬된 112×112 PNG를 읽는 단계의 이름이다. 얼굴인식 모델과 CR-FIQA-L 모두 이 정렬 픽셀을 받는다.
+
+각 번들의 `alignment_manifest.jsonl`에는 이미지 ID, 원본 위치와 SHA-256, 5점 좌표, 변환 행렬, PNG SHA-256이 있다. `report.json`에는 정책과 검증 수치, 파일 해시가 있고, `COMPLETED`는 `report.json`의 SHA-256을 담는다. 이들은 전처리 입력 산출물이며 `KEEP_RAW_RESULTS`는 이후 평가의 상세 결과 보존에 적용된다. 아래 명령은 게시된 입력을 검증한다.
+
+```powershell
+py -3.11 -m research.datasets.pair_arc112 lfw --verify-only
+py -3.11 -m research.datasets.pair_arc112 rfw --verify-only
+```
+
+이 변경으로 LFW·RFW 입력과 품질 캐시 키 및 전체 실행의 입력 인덱스가 달라진다. 기준 커밋 `1cfe178b`와 같은 환경에서 SurvFace·TinyFace·SCFace의 입력 키는 일치한다. 이전 완료 보고서는 기존 UID로 04에서 읽고, 정렬 입력의 Stage 2는 새 정렬 baseline 보고서를 지정한다. 분할과 캐시 경계는 [2026-12-08 설계 기록](../architect/20261208.md)에 기록했다.
 
 ## 합의한 실행 단계 — 2026-10-25
 

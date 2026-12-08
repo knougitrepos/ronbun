@@ -92,12 +92,22 @@ pq_min_points_per_centroid: 39
 pairs:
   lfw:
     image_root: ${DATASET_ROOT}
-    image_manifest: ${DATASET_ROOT}/LFW/protocols/shared_v1/image_manifest.csv
+    image_manifest: ${DATASET_ROOT}/LFW/protocols/shared_v1_arc112/image_manifest.csv
     pairs_file: ${DATASET_ROOT}/LFW/protocols/shared_v1/pairs.txt
+    pair_preprocessing:
+      policy: pfld_center144_five_point_arc112_v1
+      description: Offline ArcFace 112x112 five-point PNGs from LFW deepfunneled JPEGs.
+      report: ${DATASET_ROOT}/LFW/protocols/shared_v1_arc112/report.json
+      report_sha256: b023e78d2a767efb77571a6b920d13c7da78a256bf73cd0032de307269fdff3e
   rfw:
     image_root: ${DATASET_ROOT}
-    image_manifest: ${DATASET_ROOT}/RFW/protocols/shared_v1/image_manifest.csv
+    image_manifest: ${DATASET_ROOT}/RFW/protocols/shared_v1_arc112/image_manifest.csv
     pairs_file: ${DATASET_ROOT}/RFW/protocols/shared_v1/pair_protocol.csv
+    pair_preprocessing:
+      policy: rfw_official_five_point_arc112_v1
+      description: Offline ArcFace 112x112 five-point PNGs from the official RFW JPEGs and landmarks.
+      report: ${DATASET_ROOT}/RFW/protocols/shared_v1_arc112/report.json
+      report_sha256: 2ca8d2d3e3f01bd94d068e3291b377c9fd586394a24c933084b9ec519386bb07
 sample_efficiency:
   fit_fractions: [0.25, 0.5, 0.75, 1.0]
   safety_fractions: [0.25, 0.5, 0.75, 1.0]
