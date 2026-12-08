@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -130,6 +131,116 @@ def write_survface_config(baseline_yaml, control_export, registry, output):
     return output
 
 
+_ROC_RATES = ("origin_test_roc_tpir_at_20", "origin_test_roc_fpir")
+_ROC_KEYS = ["model_uid", "model_alias", "target_fpir", "mated_count", "non_mated_count"]
+_ROC_TAIL = "unknown_cosine_ge_095_count"
+
+
+def _survface_origin_rows(metrics):
+    required = {"dataset", "compression_profile", "method", *_ROC_KEYS} - {"model_alias"}
+    columns = [*_ROC_KEYS, *_ROC_RATES, _ROC_TAIL]
+    if not required <= set(metrics):
+        return pd.DataFrame(columns=columns)
+    origin = metrics.loc[
+        metrics.dataset.eq("survface") & metrics.compression_profile.eq("origin_1024")
+    ].reset_index(drop=True)
+    dedicated = origin.loc[origin.method.eq("origin_test_roc")].reindex(columns=columns).copy()
+    for diagnostic, metric in zip(_ROC_RATES, ("tpir", "realized_fpir")):
+        if metric in origin:
+            dedicated[diagnostic] = dedicated[diagnostic].fillna(origin.loc[dedicated.index, metric])
+    legacy = origin.loc[origin.method.eq("global_safe")].reindex(columns=columns).dropna(subset=list(_ROC_RATES))
+    keys = ["model_uid", "target_fpir"]
+    if dedicated.empty:
+        rows = legacy
+    elif legacy.empty:
+        rows = dedicated
+    else:
+        legacy = legacy.loc[~pd.MultiIndex.from_frame(legacy[keys]).isin(pd.MultiIndex.from_frame(dedicated[keys]))]
+        rows = pd.concat([dedicated, legacy], ignore_index=True) if not legacy.empty else dedicated
+    if (rows.duplicated(keys).any()
+            or not rows[_ROC_RATES[0]].between(0, 1).all()
+            or not rows[_ROC_RATES[1]].between(0, rows.target_fpir).all()):
+        raise ValueError("SurvFace Origin test ROC has duplicate operating points or violates its target FPIR or valid rate bounds")
+    return rows.sort_values(["model_uid", "target_fpir"], ascending=[True, False]).reset_index(drop=True)
+
+
+def legacy_fr_seen_calibration(result):
+    """Identify saved SurvFace fits whose calibration cohort was used for FR training."""
+    from research.calibration.continuous import FBCC_METHODS
+
+    metrics = result["metrics"]
+    manifest = result["manifest"]
+    if (not isinstance(metrics, pd.DataFrame) or not {"dataset", "method"} <= set(metrics)
+            or not (metrics.dataset.eq("survface") & metrics.method.isin(FBCC_METHODS)).any()):
+        return False
+    contract = manifest.get("contract", {})
+    config = contract.get("config", {})
+    scope = config.get("model_scope", {})
+    handoff = config.get("handoff", "")
+    local_training = scope.get("populations", {}).get("survface", {}).get("local_training")
+    if (scope.get("calibration_unseen_in_fr") is False or scope.get("protocol_scope") == "paper_table1"
+            or scope.get("purpose") == "paper_baseline"
+            or "paper_baseline_v1" in str(handoff).replace("\\", "/").split("/")
+            or local_training == [5319, 220888]):
+        return True
+    pinned = contract.get("inputs", {}).get("identity", {}).get("handoff")
+    if handoff and pinned and Path(handoff).is_file():
+        from research.protocols.facex_handoff import calibration_is_fr_seen, load_handoff
+        from research.runtime.hashing import sha256_file
+        if sha256_file(handoff) == pinned:
+            return calibration_is_fr_seen(*load_handoff(handoff).get("survface", (None, None)))
+    return False
+
+
+def _survface_control_table(surv):
+    keys = _ROC_KEYS + ["compression_profile", "score_space"]
+    rates = ["tpir", "realized_fpir", "target_met_on_test"]
+    counts = ["true_positive_count", "false_positive_count"]
+    use_const = surv.method.eq("continuous_const").any()
+    values = [*rates, *counts] if use_const else rates
+    methods = [("global_safe", "global"), ("continuous_fiqa", "continuous")]
+    if use_const:
+        methods.insert(1, ("continuous_const", "const"))
+    g = surv.loc[surv.method.eq("global_safe")]
+    origin = g.loc[g.compression_profile.eq("origin_1024"), _ROC_KEYS + ["tpir"]]
+    table = origin.rename(columns={"tpir": "origin_global_tpir"})
+    for method, suffix in methods:
+        part = surv.loc[surv.method.eq(method), keys + values].rename(columns={c: f"{c}_{suffix}" for c in values})
+        table = (part.merge(table, on=_ROC_KEYS, validate="many_to_one") if method == "global_safe"
+                 else table.merge(part, on=keys, how="left", validate="one_to_one"))
+    table["compression_change_pp"] = 100 * (table.tpir_global - table.origin_global_tpir)
+    table["calibration_change_pp"] = 100 * (table.tpir_continuous - table.tpir_global)
+    table["both_target_met"] = table.target_met_on_test_global.eq(True) & table.target_met_on_test_continuous.eq(True)
+    if use_const:
+        table["estimator_change_pp"] = 100 * (table.tpir_const - table.tpir_global)
+        table["quality_change_pp"] = 100 * (table.tpir_continuous - table.tpir_const)
+        table["all_three_target_met"] = table.both_target_met & table.target_met_on_test_const.eq(True)
+        return table[keys + ["origin_global_tpir", *[f"{c}_{suffix}" for _, suffix in methods for c in values],
+                             "compression_change_pp", "estimator_change_pp", "quality_change_pp", "calibration_change_pp",
+                             "both_target_met", "all_three_target_met"]]
+    return table[keys + ["origin_global_tpir", "tpir_global", "compression_change_pp", "tpir_continuous",
+                        "calibration_change_pp", "realized_fpir_global", "realized_fpir_continuous", "both_target_met"]]
+
+
+def _pair_control_table(pair):
+    from research.calibration.continuous import FBCC_METHODS
+    from research.experiments.facex_workflow import analysis_overview
+
+    keys = ["dataset", "group", "model_alias", "model_uid", "compression_profile", "target_fmr"]
+    pooled = analysis_overview(pair.loc[pair.method.isin(FBCC_METHODS)])
+    values = {"pooled_tar": "tar", "pooled_fmr": "fmr", "target_exceeded_rows": "folds_exceeding_target",
+              "realized_rate_max": "max_fold_fmr", "evaluation_rows": "folds_total"}
+    table = pooled[keys].drop_duplicates()
+    for method in FBCC_METHODS:
+        part = pooled.loc[pooled.method.eq(method)]
+        if not part.empty:
+            part = part[keys + list(values)].rename(columns={c: f"{label}_{method}" for c, label in values.items()})
+            table = table.merge(part, on=keys, how="left", validate="one_to_one")
+    if {"tar_continuous_const", "tar_continuous_fiqa"} <= set(table):
+        table["quality_change_pp"] = 100 * (table.tar_continuous_fiqa - table.tar_continuous_const)
+    return table
+
+
 def control_tables(result):
     metrics = result["metrics"]
     if result["manifest"].get("study_stage") == "calibration_size":
@@ -145,23 +256,14 @@ def control_tables(result):
         tables["Rank-1 · Origin / compression"] = rank[["dataset", "model_alias", "compression_profile", "distractors",
                                                          "success_count", "probe_count", "origin_rank1", "recognition_rate", "rank1_change_pp"]]
     surv = metrics.loc[metrics.dataset.eq("survface")]
-    if not surv.empty:
-        keys = ["model_uid", "model_alias", "target_fpir", "mated_count", "non_mated_count"]
-        g = surv.loc[surv.method.eq("global_safe")].copy()
-        origin = g.loc[g.compression_profile.eq("origin_1024")]
-        diagnostic = ["origin_test_roc_tpir_at_20", "origin_test_roc_fpir", "unknown_cosine_ge_095_count"]
-        if set(diagnostic) <= set(origin):
-            tables["SurvFace · Origin test ROC"] = origin[keys + diagnostic]
-        g = g.merge(origin[keys + ["tpir"]].rename(columns={"tpir": "origin_global_tpir"}), on=keys, validate="many_to_one")
-        g["compression_change_pp"] = 100 * (g.tpir - g.origin_global_tpir)
-        pair_keys = keys + ["compression_profile", "score_space"]
-        c = surv.loc[surv.method.eq("continuous_fiqa"), pair_keys + ["tpir", "realized_fpir", "target_met_on_test"]]
-        both = g.merge(c, on=pair_keys, suffixes=("_global", "_continuous"), validate="one_to_one")
-        both["calibration_change_pp"] = 100 * (both.tpir_continuous - both.tpir_global)
-        both["both_target_met"] = both.target_met_on_test_global.eq(True) & both.target_met_on_test_continuous.eq(True)
-        tables["SurvFace · compression / calibration"] = both[pair_keys + ["origin_global_tpir", "tpir_global",
-            "compression_change_pp", "tpir_continuous", "calibration_change_pp", "realized_fpir_global",
-            "realized_fpir_continuous", "both_target_met"]]
+    orig_surv = _survface_origin_rows(metrics)
+    if not orig_surv.empty:
+        tables["SurvFace · Origin test ROC"] = orig_surv
+    if not surv.empty and not legacy_fr_seen_calibration(result) and surv.method.eq("global_safe").any():
+        tables["SurvFace · compression / calibration"] = _survface_control_table(surv)
+    pair = metrics.loc[metrics.dataset.isin(["lfw", "rfw"])]
+    if not pair.empty:
+        tables["Pair verification (LFW/RFW) · compression / calibration"] = _pair_control_table(pair)
 
     ref_rows = []
     scope_pops = (result.get("manifest", {}).get("contract", {}).get("config", {})
@@ -191,8 +293,7 @@ def control_tables(result):
                 ucface_table1_pct=paper_val,
                 local_minus_paper_pp=round(local_pct - paper_val, 2),
             ))
-    if not surv.empty and "origin_test_roc_tpir_at_20" in surv:
-        orig_surv = surv.loc[surv.method.eq("global_safe") & surv.compression_profile.eq("origin_1024")]
+    if not orig_surv.empty:
         for r in orig_surv.itertuples():
             loss = _loss_from_alias(getattr(r, "model_alias", ""), getattr(r, "model_uid", ""))
             if loss not in UCFACE_TABLE_I_REFERENCE:
@@ -218,23 +319,255 @@ def control_tables(result):
     return tables
 
 
+def notebook_control_table(title, table):
+    """Group operating rates by method for the notebook's comparison views."""
+    survface = title == "SurvFace · compression / calibration" and "tpir_const" in table
+    pair = title == "Pair verification (LFW/RFW) · compression / calibration"
+    if not (survface or pair):
+        return table
+    identity = {("조건", "모델"): table.model_alias, ("조건", "압축"): table.compression_profile}
+
+    def rate(values):
+        return values.map(lambda value: f"{value:.3%}" if pd.notna(value) else "—")
+
+    if survface:
+        view = {**identity, ("조건", "목표 FPIR"): rate(table.target_fpir),
+                ("분모", "등록"): table.mated_count.astype(int), ("분모", "미등록"): table.non_mated_count.astype(int),
+                ("Origin", "Global TPIR"): rate(table.origin_global_tpir)}
+        for method, suffix in (("global_safe", "global"), ("continuous_const", "const"), ("continuous_fiqa", "continuous")):
+            for label, metric, count in (("TPIR (성공)", "tpir", "true_positive_count"),
+                                         ("FPIR (오수락)", "realized_fpir", "false_positive_count")):
+                view[method, label] = [f"{r:.3%} ({int(n):,})" if pd.notna(r) and pd.notna(n) else "—"
+                                       for r, n in zip(table[f"{metric}_{suffix}"], table[f"{count}_{suffix}"], strict=True)]
+            view[method, "목표"] = table[f"target_met_on_test_{suffix}"].map({True: "충족", False: "초과"}).fillna("—")
+        for label, column in (("압축", "compression_change_pp"), ("추정기", "estimator_change_pp"),
+                              ("화질", "quality_change_pp")):
+            view["TPIR 차이 (%p)", label] = table[column].round(3)
+        return pd.DataFrame(view)
+
+    from research.calibration.continuous import FBCC_METHODS
+
+    view = {("조건", "데이터셋"): table.dataset, ("조건", "그룹"): table.group, **identity,
+            ("조건", "목표 FMR"): rate(table.target_fmr)}
+    for method in FBCC_METHODS:
+        if f"tar_{method}" in table:
+            view[method, "합산 TAR"] = rate(table[f"tar_{method}"])
+            view[method, "합산 FMR"] = rate(table[f"fmr_{method}"])
+            exceeded, totals = table[f"folds_exceeding_target_{method}"], table[f"folds_total_{method}"]
+            view[method, "초과 fold"] = [f"{int(n)}/{int(total)}" if pd.notna(n) and pd.notna(total) else "—"
+                                         for n, total in zip(exceeded, totals, strict=True)]
+            view[method, "최대 fold FMR"] = rate(table[f"max_fold_fmr_{method}"])
+    if "quality_change_pp" in table:
+        view["TAR 차이 (%p)", "화질"] = table.quality_change_pp.round(3)
+    return pd.DataFrame(view)
+
+
+_SURV_DIAGNOSTIC_TARGET_PAIRS = ((.01, .05), (.05, .10), (.10, .20))
+_SURV_DETAIL_COLUMNS = ["sample_id", "is_mated", "top_k_correct", "score", "true_identity_score",
+                        "applied_threshold", "accepted", "genuine_accepted"]
+
+
+def _read_detail(result, alias, dataset, filename, columns):
+    relative = f"details/{alias}_{dataset}/{filename}"
+    if relative not in result["manifest"]["files"]:
+        return None
+    frame = pd.read_csv(Path(result["report_dir"]) / relative, usecols=columns,
+                        dtype={"sample_id": str}, float_precision="round_trip")
+    if frame.sample_id.isna().any() or not frame.sample_id.is_unique:
+        raise ValueError(f"Saved details require non-null, unique sample IDs: {relative}")
+    return frame.set_index("sample_id")
+
+
+def _duplicate_probe_ids(result, alias, dataset, uid):
+    """Use the pinned input ledger and roles, without opening embeddings or images."""
+    from research.runtime.hashing import sha256_file
+
+    entry = result["manifest"]["contract"].get("inputs", {}).get("inputs", {}).get(f"{alias}/{dataset}")
+    if not entry:
+        return None
+    path = Path(entry["path"])
+    manifest_path = path / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    manifest = _pinned_json(manifest_path, entry["manifest_sha256"], "diagnostic input manifest")
+    if (manifest["status"] != "completed" or not (path / "COMPLETED").is_file()
+            or manifest.get("model_uid") != uid or manifest.get("dataset") != dataset):
+        raise ValueError(f"Diagnostic input lineage differs for {alias}/{dataset}")
+    files = manifest["files"]
+    sources = ("population.csv", "image_hashes.jsonl")
+    if not all(name in files and (path / name).is_file() for name in sources):
+        return None
+    for name in sources:
+        if sha256_file(path / name) != files[name]:
+            raise ValueError(f"Diagnostic input changed for {alias}/{dataset}: {name}")
+    roles = pd.read_csv(path / "population.csv", usecols=["image_id", "role"], dtype=str, keep_default_na=False)
+    ledger = pd.read_json(path / "image_hashes.jsonl", lines=True, dtype={"image_id": str, "sha256": str})
+    images = roles.merge(ledger[["image_id", "sha256"]], on="image_id", validate="one_to_one")
+    if (len(images) != len(roles) or len(images) != len(ledger)
+            or not images.sha256.str.fullmatch(r"[0-9a-f]{64}", na=False).all()):
+        raise ValueError(f"Image hash ledger coverage differs for {alias}/{dataset}")
+    probes = images.loc[images.role.isin(("test_registered_probe", "test_unknown_probe")), "image_id"]
+    repeated = images.loc[images.sha256.duplicated(keep=False)]
+    role_counts = repeated.groupby("sha256").role.nunique()
+    shared = set(role_counts.loc[role_counts.gt(1)].index)
+    return set(probes), set(images.loc[images.sha256.isin(shared), "image_id"]).intersection(probes)
+
+
+def _without_duplicates(frame, evidence, condition, counters):
+    expected, duplicates = evidence
+    if set(frame.index) != expected:
+        raise ValueError("Saved details and pinned official query cohort differ")
+    removed = frame.index.isin(duplicates)
+    for metric, eligible, success, official_count, official_total in counters:
+        total, count = int(eligible.sum()), int((eligible & success).sum())
+        if (count, total) != (official_count, official_total):
+            raise ValueError(f"Saved detail decisions disagree with the official {metric} counts")
+        keep = eligible & ~removed
+        retained, successes = int(keep.sum()), int((keep & success).sum())
+        yield dict(**condition, metric=metric, official_successes=count, official_queries=total,
+                   official_rate=count / total, excluded_queries=total - retained,
+                   retained_successes=successes, retained_queries=retained,
+                   retained_rate=successes / retained if retained else np.nan, diagnostic_only=True)
+
+
+def _iso_fp_row(frames, condition):
+    """Highest common feasible test false-accept count, keeping tied scores together."""
+    from decimal import Decimal
+    from research.calibration.rejection import choose_non_mated_fpir_threshold
+
+    anchor = frames["global_safe"]
+    mated = anchor.is_mated.to_numpy(dtype=bool)
+    top_k = anchor.top_k_correct.to_numpy(dtype=bool)
+    nneg, npos = int((~mated).sum()), int(mated.sum())
+    budget = int(Decimal(str(condition["target_fpir"])) * nneg)
+    common_counts = np.arange(budget + 1)
+    residuals = {}
+    for method, frame in frames.items():
+        _check_survface_cohort(anchor, frame)
+        tau = frame.applied_threshold.to_numpy()
+        non_mated = frame.score.to_numpy()[~mated] - tau[~mated]
+        genuine = frame.true_identity_score.to_numpy()[mated] - tau[mated]
+        _, ties = np.unique(non_mated, return_counts=True)
+        common_counts = np.intersect1d(common_counts, np.r_[0, np.cumsum(ties[::-1])], assume_unique=True)
+        residuals[method] = (non_mated, genuine)
+    matched = int(common_counts[-1])
+    row = dict(**condition, requested_false_positive_budget=budget, matched_false_positive_count=matched,
+               non_mated_count=nneg, mated_count=npos, realized_fpir=matched / nneg,
+               diagnostic_only=True, deployment_threshold=False)
+    for method, (non_mated, genuine) in residuals.items():
+        cutoff = choose_non_mated_fpir_threshold(non_mated, np.zeros(nneg, dtype=bool), matched / nneg)
+        if int((non_mated >= cutoff).sum()) != matched:
+            raise ValueError("Iso-FP did not reproduce the common false-accept count")
+        count = int((top_k[mated] & (genuine >= cutoff)).sum())
+        row.update({f"true_positive_count_{method}": count, f"tpir_{method}": count / npos})
+    row["quality_change_pp"] = 100 * (row["tpir_continuous_fiqa"] - row["tpir_continuous_const"])
+    return row
+
+
+def _check_survface_cohort(left, right):
+    if any(not left[col].equals(right[col]) for col in ("is_mated", "top_k_correct", "score", "true_identity_score")):
+        raise ValueError("SurvFace diagnostics require the same queries, ranks and scores within a profile")
+
+
+def _survface_detail_diagnostics(result, surv, inversion, iso_fp, sensitivity, missing):
+    from research.calibration.continuous import FBCC_METHODS
+
+    for (alias, uid), model in surv.groupby(["model_alias", "model_uid"], sort=False):
+        evidence = _duplicate_probe_ids(result, alias, "survface", uid)
+        if evidence is None:
+            missing.add(f"survface/{alias}")
+        for (profile, space), part in model.groupby(["compression_profile", "score_space"], sort=False):
+            previous, previous_target = {}, None
+            condition = dict(dataset="survface", model_alias=alias, model_uid=uid, compression_profile=profile,
+                             score_space=space)
+            for target, group in part.groupby("target_fpir", sort=True):
+                frames = {}
+                for row in group.itertuples():
+                    frame = _read_detail(result, alias, "survface", f"{profile}_{row.method}_{target}.csv", _SURV_DETAIL_COLUMNS)
+                    if frame is None:
+                        continue
+                    mated = frame.is_mated
+                    success = frame.top_k_correct & frame.genuine_accepted
+                    if evidence is not None:
+                        counters = [("TPIR@20", mated, success, row.true_positive_count, row.mated_count),
+                                    ("FPIR", ~mated, frame.accepted, row.false_positive_count, row.non_mated_count)]
+                        sensitivity.extend(_without_duplicates(frame, evidence,
+                            dict(**condition, method=row.method, target_fpir=target), counters))
+                    if row.method in FBCC_METHODS:
+                        frames[row.method] = frame
+                    if (previous_target, target) in _SURV_DIAGNOSTIC_TARGET_PAIRS and row.method in previous:
+                        strict = previous[row.method]
+                        _check_survface_cohort(strict, frame)
+                        inversion.append(dict(**condition, method=row.method, strict_target_fpir=previous_target,
+                            relaxed_target_fpir=target,
+                            unknown_strict_only_count=int((~mated & strict.accepted & ~frame.accepted).sum()),
+                            registered_strict_only_correct_count=int((mated & strict.top_k_correct
+                                                                      & strict.genuine_accepted & ~success).sum()),
+                            non_mated_count=int((~mated).sum()), mated_count=int(mated.sum()),
+                            comparison_basis="independently fitted target operating points"))
+                if set(frames) == set(FBCC_METHODS):
+                    iso_fp.append(_iso_fp_row(frames, dict(**condition, target_fpir=target)))
+                previous, previous_target = frames, target
+
+
+def _tinyface_detail_sensitivity(result, tiny, sensitivity, missing):
+    for (alias, uid), model in tiny.groupby(["model_alias", "model_uid"], sort=False):
+        evidence = _duplicate_probe_ids(result, alias, "tinyface", uid)
+        if evidence is None:
+            missing.add(f"tinyface/{alias}")
+            continue
+        for (profile, space, distractors), group in model.groupby(["compression_profile", "score_space", "distractors"], sort=False):
+            frame = _read_detail(result, alias, "tinyface", f"{profile}_distractors_{int(distractors)}_probes.csv",
+                                 ["sample_id", "true_identity_rank"])
+            if frame is None:
+                continue
+            condition = dict(dataset="tinyface", model_alias=alias, model_uid=uid, compression_profile=profile,
+                             score_space=space, distractors=bool(distractors))
+            eligible = np.ones(len(frame), dtype=bool)
+            counters = [(f"Rank-{int(row.rank)}", eligible, frame.true_identity_rank.le(row.rank),
+                         row.success_count, row.probe_count) for row in group.itertuples()]
+            sensitivity.extend(_without_duplicates(frame, evidence, condition, counters))
+
+
+def auxiliary_diagnostic_tables(result):
+    """Read-only tables for a completed report already validated by read_results."""
+    manifest, metrics = result["manifest"], result["metrics"]
+    if (manifest.get("keep_raw_results") is False
+            or not any(name.startswith("details/") for name in manifest.get("files", {}))):
+        return {}, ["이 보고서에는 검증된 상세 CSV가 없어 사후 진단표를 생략합니다."]
+    if not metrics.dataset.isin(["survface", "tinyface"]).any():
+        return {}, ["사후 진단표에는 SurvFace 또는 TinyFace 평가가 필요합니다."]
+    surv = metrics.loc[metrics.dataset.eq("survface")]
+    if legacy_fr_seen_calibration(result):
+        surv = surv.loc[surv.method.eq("origin_test_roc")]
+    tiny = metrics.loc[metrics.dataset.eq("tinyface")]
+    inversion, iso_fp, sensitivity, missing = [], [], [], set()
+    _survface_detail_diagnostics(result, surv, inversion, iso_fp, sensitivity, missing)
+    _tinyface_detail_sensitivity(result, tiny, sensitivity, missing)
+    tables = {title: pd.DataFrame(rows) for title, rows in (
+        ("(5-A) SurvFace · 목표별 독립 적합 운영점의 판정 역전", inversion),
+        ("SurvFace · 사후 동등 오탐(Iso-FP) TPIR@20", iso_fp),
+        ("SurvFace / TinyFace · 역할 간 동일 바이트 중복 제외 민감도", sensitivity),
+    ) if rows}
+    notes = []
+    if not surv.empty and not iso_fp:
+        notes.append("동등 오탐 비교에는 같은 목표의 세 보정법 상세 CSV가 모두 필요합니다.")
+    if missing:
+        notes.append("입력 해시 원장을 읽을 수 없어 중복 제외 표를 생략한 조건 · " + ", ".join(sorted(missing)))
+    if not tables and not notes:
+        notes.append("이 보고서의 상세 CSV와 사후 진단 대상 조건이 일치하는 행이 없습니다.")
+    return tables, notes
+
+
 def survface_origin_roc_table(result, *, expected_model_uid=None):
-    """Extract validated SurvFace Origin test ROC metrics at all four UCFace Table I FPIR points."""
-    df = result["metrics"]
-    rows = df.loc[
-        df["dataset"].eq("survface")
-        & df["compression_profile"].eq("origin_1024")
-        & df["method"].eq("global_safe")
-    ].copy()
+    """Extract all four Table I FPIR points per model, or for a pinned model."""
+    metrics = result["metrics"]
     if expected_model_uid is not None:
-        rows = rows.loc[rows["model_uid"].eq(expected_model_uid)]
-    if (
-        len(rows) != 4
-        or rows["model_uid"].nunique() != 1
-        or rows["target_fpir"].duplicated().any()
-        or set(rows["target_fpir"]) != {0.01, 0.05, 0.10, 0.20}
-    ):
-        raise ValueError("Expected exactly one SurvFace Origin model at all four FPIR operating points (0.20, 0.10, 0.05, 0.01)")
+        metrics = metrics.loc[metrics["model_uid"].eq(expected_model_uid)]
+    rows = _survface_origin_rows(metrics)
+    points = {0.01, 0.05, 0.10, 0.20}
+    if rows.empty or any(set(group.target_fpir) != points for _, group in rows.groupby("model_uid")):
+        raise ValueError("Expected all four FPIR operating points (0.20, 0.10, 0.05, 0.01) per SurvFace Origin model")
     cols = [
         "target_fpir",
         "model_uid",
@@ -244,15 +577,9 @@ def survface_origin_roc_table(result, *, expected_model_uid=None):
         "origin_test_roc_fpir",
         "unknown_cosine_ge_095_count",
     ]
-    if not set(cols) <= set(rows.columns) or rows[cols].isna().any().any():
+    if rows[["model_uid", "mated_count", "non_mated_count"]].isna().any().any():
         raise ValueError("Missing SurvFace Origin test ROC columns or values")
-    if (
-        (rows["origin_test_roc_fpir"] > rows["target_fpir"]).any()
-        or (rows["origin_test_roc_fpir"] < 0).any()
-        or not rows["origin_test_roc_tpir_at_20"].between(0, 1).all()
-    ):
-        raise ValueError("SurvFace Origin test ROC violates its target FPIR or valid rate bounds")
-    return rows[cols].sort_values("target_fpir", ascending=False).reset_index(drop=True)
+    return rows[cols]
 
 
 def _pinned_json(path, digest, label):

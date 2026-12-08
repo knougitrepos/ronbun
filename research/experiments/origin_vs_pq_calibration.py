@@ -21,7 +21,7 @@ from research.calibration.conditional import (
     validate_identification_scores, _boolean_values,
 )
 from research.calibration.continuous import (
-    ContinuousThresholdModel, apply_continuous_threshold, fit_continuous_threshold,
+    CONTINUOUS_METHODS, ContinuousThresholdModel, apply_continuous_threshold, fit_continuous_threshold,
 )
 from research.evaluation.cluster_bootstrap import cluster_rate_draws
 from research.evaluation.metrics import paired_binary_rate_difference_bootstrap_interval
@@ -34,7 +34,13 @@ from research.experiments.origin_pq_inputs import (
 from research.explainability.gradcam.artifacts import _publish_atomic_directory
 from research.runtime.hashing import canonical_sha256, sha256_file
 
-METHODS = ("global_safe", "fiqa_5bin", "continuous_fiqa")
+METHODS = ("global_safe", "fiqa_5bin", *CONTINUOUS_METHODS)
+PQ_SOURCE_METHODS = ("global_safe", "fiqa_5bin", "continuous_fiqa")
+WITHIN_PROFILE_COMPARISONS = (
+    *(("global_safe", method, "within_profile") for method in METHODS[1:]),
+    ("fiqa_5bin", "continuous_fiqa", "within_profile"),
+    ("continuous_const", "continuous_fiqa", "method_minus_const"),
+)
 TABLES = ("method_summary", "paired_comparisons", "interactions", "diagnostic_curves",
           "diagnostic_interactions", "models", "partition_inventory")
 
@@ -182,7 +188,7 @@ def frozen_score_diagnostic(evaluation, grid):
 
 def _decode_model(payload, method):
     data = json.loads(payload)
-    if method == "continuous_fiqa":
+    if method in CONTINUOUS_METHODS:
         return ContinuousThresholdModel(**data)
     data.pop("schema_version")
     data["groups"] = tuple(ThresholdGroup(**g) for g in data["groups"])
@@ -249,7 +255,7 @@ class VerifiedPQModels:
                     raise ValueError("PQ source output hash mismatch")
             frame = pd.read_csv(directory / "models.csv")
             for target in settings.target_fpirs:
-                for method in METHODS:
+                for method in PQ_SOURCE_METHODS:
                     selected = frame.loc[frame.partition_seed.eq(seed) & frame.target_fpir.eq(target) & frame.method.eq(method)]
                     if len(selected) != 1:
                         raise ValueError("missing/duplicate saved PQ model")
@@ -261,16 +267,21 @@ class VerifiedPQModels:
         return result
 
 
-def _fit_models(cal, space, seed, target, settings):
-    common = dict(target_fpir=target, score_space=space, partition_seed=seed, safety_fraction=settings.safety_fraction)
+def _fit_continuous(cal, method, settings, **common):
+    return fit_continuous_threshold(cal, method=method, knot_quantiles=settings.knot_quantiles,
+        smoothing=settings.smoothing, ridge=settings.ridge, max_iterations=settings.max_iterations,
+        margin_slope_cap=settings.margin_slope_cap, **common)
+
+
+def _fit_models(cal, space, seed, target, settings, *, partition_labels=None):
+    common = dict(target_fpir=target, score_space=space, partition_seed=seed,
+                  safety_fraction=settings.safety_fraction, partition_labels=partition_labels)
     return {
         "global_safe": fit_global_threshold(cal, partition_column="identity_id", **common),
         "fiqa_5bin": fit_conditional_threshold(cal, bin_count=5, partition_column="identity_id",
                         shrinkage_strength=settings.shrinkage_strength,
                         minimum_group_non_mated=settings.minimum_group_non_mated, **common),
-        "continuous_fiqa": fit_continuous_threshold(cal, knot_quantiles=settings.knot_quantiles,
-                        smoothing=settings.smoothing, ridge=settings.ridge,
-                        max_iterations=settings.max_iterations, margin_slope_cap=settings.margin_slope_cap, **common),
+        **{method: _fit_continuous(cal, method, settings, **common) for method in CONTINUOUS_METHODS},
     }
 
 
@@ -319,17 +330,24 @@ def run_origin_pq_split(conditions, fiqa, *, partition_seed=8972, settings=None,
         for profile, (cal, test) in joined.items():
             if progress:
                 progress(dict(stage="calibration", partition_seed=seed, target_fpir=target, profile=profile))
-            keys = [(profile, target, method) for method in METHODS]
-            if any(k in reused for k in keys) and not all(k in reused for k in keys):
-                raise ValueError("partial model reuse is not allowed within a profile/target")
+            saved = {method: reused[(profile, target, method)][0] for method in METHODS
+                     if (profile, target, method) in reused}
             start = perf_counter()
-            fits = ({method: reused[(profile, target, method)][0] for method in METHODS}
-                    if all(k in reused for k in keys) else _fit_models(cal, conditions[profile].manifest["score_space"],
-                                                                     seed, target, settings))
+            space = conditions[profile].manifest["score_space"]
+            if not saved:
+                fits = _fit_models(cal, space, seed, target, settings)
+            else:
+                # The separately pinned PQ producer supplies its three existing fits.
+                if not set(PQ_SOURCE_METHODS) <= saved.keys():
+                    raise ValueError("partial model reuse is not allowed within a profile/target")
+                if "continuous_const" not in saved:
+                    saved["continuous_const"] = _fit_continuous(cal, "continuous_const", settings,
+                        score_space=space, target_fpir=target, partition_seed=seed, safety_fraction=settings.safety_fraction)
+                fits = {method: saved[method] for method in METHODS}
             elapsed = perf_counter() - start
             for method, model in fits.items():
                 key = (profile, method)
-                evaluation = (apply_continuous_threshold(test, model) if method == "continuous_fiqa"
+                evaluation = (apply_continuous_threshold(test, model) if method in CONTINUOUS_METHODS
                               else apply_threshold_model(test, model))
                 # Retain only paired binary events and summary statistics.
                 # A full copied decision frame for every profile/method would
@@ -359,12 +377,12 @@ def run_origin_pq_split(conditions, fiqa, *, partition_seed=8972, settings=None,
             tables["method_summary"].append({**evaluation["summary"],
                 "compression_profile": key[0], "method": key[1], "partition_seed": seed,
                 "tpir_cluster95_low": low, "tpir_cluster95_high": high,
+                "ci_degenerate_zero_success": evaluation["summary"]["true_identification_at_rank_k_count"] == 0,
                 "same_test_across_splits": True})
         pairs = []
         for profile in joined:
-            pairs.extend([((profile, "global_safe"), (profile, method), "within_profile")
-                          for method in METHODS[1:]])
-            pairs.append(((profile, "fiqa_5bin"), (profile, "continuous_fiqa"), "within_profile"))
+            pairs.extend(((profile, left), (profile, right), kind)
+                         for left, right, kind in WITHIN_PROFILE_COMPARISONS)
             if profile != ORIGIN_PROFILE:
                 pairs.extend([((ORIGIN_PROFILE, method), (profile, method), "compression_vs_origin")
                               for method in METHODS])
@@ -468,11 +486,11 @@ def _validate_split_tables(tables, conditions, seed, settings):
             or set(curves[curve_keys].itertuples(index=False, name=None)) != curve_expected
             or not curves.diagnostic_tpir.between(0, 1).all()):
         raise ValueError("incomplete diagnostic curve grid")
-    expected_interactions = (len(conditions) - 1) * 2 * len(settings.target_fpirs)
+    expected_interactions = (len(conditions) - 1) * (len(METHODS) - 1) * len(settings.target_fpirs)
+    comparisons = len(conditions) * len(WITHIN_PROFILE_COMPARISONS) + (len(conditions) - 1) * len(METHODS)
     if (len(tables["interactions"]) != expected_interactions
             or len(tables["diagnostic_interactions"]) != expected_interactions * len(settings.diagnostic_fpir_grid)
-            or len(tables["paired_comparisons"]) != (len(conditions) * 3 + (len(conditions) - 1) * 3)
-                * len(settings.target_fpirs) * 2):
+            or len(tables["paired_comparisons"]) != comparisons * len(settings.target_fpirs) * 2):
         raise ValueError("incomplete paired comparison grid")
 
 

@@ -15,7 +15,10 @@ import pandas as pd
 import yaml
 from threadpoolctl import threadpool_limits
 
-from research.protocols.facex_handoff import load_handoff, load_pair_dataset, pair_partition, EVALUATION_DATASETS
+from research.protocols.facex_handoff import (
+    CALIBRATION_ROLES, EVALUATION_DATASETS, audit_role_image_hashes, calibration_is_fr_seen, load_handoff,
+    load_pair_dataset, pair_partition,
+)
 from research.experiments.facex_inputs import materialize_inputs, read_inputs, write_json
 from research.runtime.hashing import canonical_sha256, sha256_file
 from research.runtime.source_fingerprints import source_fingerprints
@@ -75,6 +78,46 @@ def evaluation_datasets(entry):
     return selected
 
 
+def origin_roc_only(config, record=None, population=None):
+    scope = config.get("model_scope", {})
+    return (calibration_is_fr_seen(record, population)
+            or scope.get("protocol_scope") == "paper_table1"
+            or scope.get("purpose") == "paper_baseline"
+            or scope.get("evaluation_phase") == "origin_reference")
+
+
+def validate_model_scope(config, dataset, scope, record, population):
+    model_scope = config.get("model_scope", {})
+    exposed = calibration_is_fr_seen(record, population)
+    if exposed and (model_scope.get("protocol_scope") == "calibration_study"
+                    or model_scope.get("evaluation_phase") == "compression_and_calibration"):
+        raise ValueError("FR-seen calibration identities require uncompressed Origin test ROC only")
+    if origin_roc_only(config, record, population):
+        if config.get("study", {}).get("stage", "baseline") == "calibration_size":
+            raise ValueError("Origin reference or FR-seen calibration models cannot run calibration_size")
+        if ((scope & set(config["datasets"])) - {dataset}
+                or config.get("compression", {}).get(dataset) != [{"family": "origin"}]):
+            raise ValueError("Origin reference or FR-seen calibration models require uncompressed Origin test ROC only for their own dataset")
+
+
+def inventory_pair_transfer_eligible(metadata, record, population):
+    """Prove fit/safety FR exclusion from the handoff bound to the export."""
+    protocol = metadata.get("protocol_record", {})
+    policy = metadata.get("preprocessing", {}).get("alignment_policy", {})
+    if (metadata.get("dataset") != "survface" or metadata.get("input_geometry") is not None
+            or metadata.get("geometry_package") is not None
+            or not isinstance(policy, dict) or policy.get("method") != "resize_only"
+            or not record or population is None or "fr_train" not in population
+            or calibration_is_fr_seen(protocol) or calibration_is_fr_seen(record, population)
+            or any(not record.get(key) or protocol.get(key) != record[key]
+                   for key in ("roles_sha256", "training_identity_sha256"))):
+        return False
+    # Older exports omit the flag. A byte-verified role manifest must still
+    # positively establish both held-out roles and their FR-training flags.
+    held = population.loc[population.role.isin(CALIBRATION_ROLES)]
+    return set(held.role) == set(CALIBRATION_ROLES) and bool(held.fr_train.eq(0).all())
+
+
 def _models(config, handoff):
     from research.embeddings.manifests import read_model_spec
     result = {}
@@ -87,27 +130,31 @@ def _models(config, handoff):
         dataset = entry["training_dataset"]
         if dataset not in handoff or meta["dataset"] != dataset:
             raise ValueError("Model training dataset differs from its configured protocol")
-        expected = handoff[dataset][0]
-        if meta.get("protocol_record", {}).get("roles_sha256") != expected["roles_sha256"]:
+        expected, population = handoff[dataset]
+        protocol = meta.get("protocol_record", {})
+        if protocol.get("roles_sha256") != expected["roles_sha256"]:
             raise ValueError("Export was not trained with this frozen role manifest")
-        if meta.get("protocol_record", {}).get("training_identity_sha256") != expected["training_identity_sha256"]:
+        if protocol.get("training_identity_sha256") != expected["training_identity_sha256"]:
             raise ValueError("Export training identity hash mismatch")
-        from research.experiments.facex_inputs import input_transform_from_metadata
-        transform = input_transform_from_metadata(meta)
+        exposed = calibration_is_fr_seen(expected, population)
+        if calibration_is_fr_seen(protocol) and not exposed:
+            raise ValueError("Export declares FR-seen calibration but its handoff disagrees")
         scope = evaluation_datasets(entry)
+        model_scope = config.get("model_scope", {})
+        validate_model_scope(config, dataset, scope, expected, population)
+        if model_scope.get("include_pair_benchmarks") and scope.intersection({"lfw", "rfw"}):
+            if (model_scope.get("purpose") != "local_protocol_baseline"
+                    or model_scope.get("evaluation_phase") != "compression_and_calibration"
+                    or not inventory_pair_transfer_eligible(meta, expected, population)):
+                raise ValueError("Inventory pair benchmarks require FR-unseen resize_only SurvFace compression models")
         if meta.get("schema") == "facex-clean-export-v1":
-            model_scope = config.get("model_scope", {})
             protocol_scope = meta.get("protocol_scope")
             if (protocol_scope not in ("paper_table1", "calibration_study")
                     or model_scope.get("protocol_scope") != protocol_scope
                     or meta.get("origin_only") is not (protocol_scope == "paper_table1")):
                 raise ValueError("Select the clean model with its verified inventory protocol scope")
-            if meta.get("origin_only") and (
-                scope != {dataset} or model_scope.get("evaluation_phase") != "origin_reference"
-                or config.get("compression", {}).get(dataset) != [{"family": "origin"}]
-                or config.get("study", {}).get("stage", "baseline") != "baseline"
-            ):
-                raise ValueError("Paper Table I clean exports are restricted to uncompressed Origin evaluation")
+        from research.experiments.facex_inputs import input_transform_from_metadata
+        transform = input_transform_from_metadata(meta)
         if transform.get("geometry_package") and scope != {dataset}:
             raise ValueError(f"Set evaluation_datasets to [{dataset}] for this alignment control")
         result[alias] = (spec, dataset)
@@ -126,7 +173,7 @@ def _population(config, handoff, dataset):
     return population, pairs
 
 
-def inspect_workflow(config_path, *, datasets=None):
+def inspect_workflow(config_path, *, datasets=None, audit_image_hashes=False):
     config = _config(config_path)
     selected = _selected_datasets(config, datasets)
     if not set(selected) <= set(config["datasets"]):
@@ -143,9 +190,15 @@ def inspect_workflow(config_path, *, datasets=None):
                    task=("pair TAR/FMR" if is_pair else "TPIR@20/FPIR" if dataset == "survface" else "rank"),
                    status="model_specs_required" if not matched else "ready_for_inputs" if ready else "protocol_required")
         if dataset in handoff:
-            record = handoff[dataset][0]
+            record, population = handoff[dataset]
             row.update(fr_identities=record["num_classes"], fr_images=record["images"],
                        role_counts=record["role_counts"])
+            if dataset == "survface":
+                row["calibration_fr_seen"] = calibration_is_fr_seen(record, population)
+                if origin_roc_only(config, record, population):
+                    row["task"] = "Origin test ROC · TPIR@20/FPIR"
+            if audit_image_hashes:
+                row["role_image_hash_audit"] = audit_role_image_hashes(population)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -180,7 +233,8 @@ def _workload(config, datasets):
                                                    "research.embeddings.pytorch.facex_zoo"))
     identity["pair_protocols"] = {n: canonical_sha256(p.fillna("").astype(str).to_dict("records"))
                                   for n, (_, p) in populations.items() if p is not None}
-    if set(datasets) & {"survface", "lfw", "rfw"} and config["quality"].get("source") == "cr_fiqa":
+    if (any(d in datasets and _quality_required(config, handoff, d) for _, _, _, d in jobs)
+            and config["quality"].get("source") == "cr_fiqa"):
         identity["quality_checkpoint_sha256"] = sha256_file(Path(config["project_root"]) / config["quality"]["checkpoint"])
     return handoff, models, populations, jobs, identity
 
@@ -203,15 +257,22 @@ def _read_optional_csv(path):
     artifact hashes before reading, so an absent table is not silently accepted.
     """
     try:
-        return pd.read_csv(path)
+        return pd.read_csv(path, float_precision="round_trip", low_memory=False)
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
+
+
+def _quality_required(config, handoff, dataset):
+    if dataset == "survface":
+        record, population = handoff.get(dataset, (None, None))
+        return not origin_roc_only(config, record, population)
+    return dataset in ("lfw", "rfw")
 
 
 def prepare_inputs(config_path, *, datasets=None, output_root=None):
     config = _config(config_path)
     selected = _selected_datasets(config, datasets)
-    _, _, populations, jobs, identity = _workload(config, selected)
+    handoff, _, populations, jobs, identity = _workload(config, selected)
     root = _root(config, output_root)
     required = sum(len(populations[d][0]) * 4104 for _, _, _, d in jobs)
     # Informational total only. materialize_inputs checks incremental allocation
@@ -220,7 +281,7 @@ def prepare_inputs(config_path, *, datasets=None, output_root=None):
     for alias, spec, _, dataset in jobs:
         path = materialize_inputs(config["project_root"], populations[dataset][0], spec, dataset, root,
                                   config["quality"], batch_size=int(config.get("batch_size", 16)),
-                                  quality_required=dataset in selected and dataset in ("survface", "lfw", "rfw"))
+                                  quality_required=dataset in selected and _quality_required(config, handoff, dataset))
         records[f"{alias}/{dataset}"] = dict(path=str(path), manifest_sha256=sha256_file(path / "manifest.json"))
     index = root / "input_indexes" / (canonical_sha256(identity) + ".json")
     payload = dict(identity=identity, inputs=records)
@@ -343,38 +404,47 @@ def _events_summary(frame, accepted, genuine_accepted):
     return result, tp[mated]
 
 
-def evaluate_survface(population, vectors, quality, codecs, config, *, details=None):
+def _write_details_csv(frame, path):
+    """Keep float32 scores exact when promoted, and round-trip float64 cutoffs."""
+    frame.to_csv(path, index=False, float_format="%.17g")
+
+
+def evaluate_survface(population, vectors, quality, codecs, config, *, details=None, protocol=None):
     from research.calibration.conditional import fit_global_threshold
-    from research.calibration.continuous import fit_continuous_threshold
+    from research.calibration.continuous import CONTINUOUS_METHODS, fit_continuous_threshold
     from research.evaluation.cluster_bootstrap import cluster_rate_draws
     from research.evaluation.lfw_verification import thresholds
-    cal_mask = population.role.isin(["calibration_fit", "calibration_safety", "calibration_registered_probe"]).to_numpy()
+    origin_only = origin_roc_only(config, protocol, population)
+    if origin_only and [family for family, _, _ in codecs.values()] != ["origin"]:
+        raise ValueError("Origin reference or FR-seen calibration models require uncompressed Origin test ROC only")
     test_mask = population.role.isin(["test_registered_probe", "test_unknown_probe"]).to_numpy()
-    cal_rows, test_rows = population.loc[cal_mask].reset_index(drop=True), population.loc[test_mask].reset_index(drop=True)
-    origin_only = config.get("model_scope", {}).get("protocol_scope") == "paper_table1"
-    labels = cal_rows.role.map({"calibration_fit": "fit", "calibration_safety": "safety", "calibration_registered_probe": "fit"})
+    test_rows = population.loc[test_mask].reset_index(drop=True)
     if not origin_only:
+        cal_mask = population.role.isin(["calibration_fit", "calibration_safety", "calibration_registered_probe"]).to_numpy()
+        cal_rows = population.loc[cal_mask].reset_index(drop=True)
+        labels = cal_rows.role.map({"calibration_fit": "fit", "calibration_safety": "safety", "calibration_registered_probe": "fit"})
         cg, cids = _gallery(population, vectors, "calibration_gallery", templates=True)
     tg, tids = _gallery(population, vectors, "test_gallery", templates=True)
+    if details is not None:
+        details = Path(details)
+        details.mkdir(parents=True, exist_ok=True)
     metrics, paired, models = [], [], []
     for profile, (family, codec, info) in codecs.items():
-        if origin_only and family != "origin":
-            raise ValueError("Paper Table I scope requires uncompressed Origin")
         test, space = rank_scores(vectors[test_mask], tg, test_rows.identity_id, tids, family=family, codec=codec)
-        frames = [(test, test_rows, quality[test_mask])]
+        test["sample_id"], test["identity_id"] = test_rows.image_id, test_rows.identity_id
+        scores = test.score.to_numpy(dtype=np.float64)
+        genuine = test.true_identity_score.to_numpy(dtype=np.float64)
+        mated = test.is_mated.to_numpy(dtype=bool)
+        if quality is not None:
+            test["fiqa_score"] = quality[test_mask]
         if not origin_only:
             cal, _ = rank_scores(vectors[cal_mask], cg, cal_rows.identity_id, cids, family=family, codec=codec)
-            frames.append((cal, cal_rows, quality[cal_mask]))
-        for frame, source, q in frames:
-            frame["sample_id"], frame["identity_id"], frame["fiqa_score"] = source.image_id, source.identity_id, q
+            cal["sample_id"], cal["identity_id"], cal["fiqa_score"] = cal_rows.image_id, cal_rows.identity_id, quality[cal_mask]
         for target in config["target_rates"]:
             if family == "origin":
                 # Descriptive ROC on this test cohort only. Never export it as a fitted rule.
                 from research.calibration.rejection import choose_non_mated_fpir_threshold
-                scores = test.score.to_numpy(dtype=np.float64)
-                mated = test.is_mated.to_numpy(dtype=bool)
                 cutoff = choose_non_mated_fpir_threshold(scores, mated, target)
-                genuine = test.true_identity_score.to_numpy(dtype=np.float64)
                 roc, _ = _events_summary(test, scores >= cutoff, genuine >= cutoff)
                 diagnostic = dict(origin_test_roc_tpir_at_20=roc["tpir"], origin_test_roc_fpir=roc["realized_fpir"],
                                   origin_test_roc_threshold=cutoff, unknown_cosine_ge_095_count=int((scores[~mated] >= .95).sum()))
@@ -385,40 +455,49 @@ def evaluate_survface(population, vectors, quality, codecs, config, *, details=N
                                     target_fpir=target, target_met_on_test=roc["realized_fpir"] <= target,
                                     **roc, **diagnostic))
                 if details:
-                    test.assign(applied_threshold=cutoff, accepted=scores >= cutoff,
-                                genuine_accepted=genuine >= cutoff).to_csv(
-                        Path(details) / f"{profile}_origin_test_roc_{target}.csv", index=False)
+                    out = test.assign(applied_threshold=cutoff, accepted=scores >= cutoff,
+                                      genuine_accepted=genuine >= cutoff)
+                    _write_details_csv(out, details / f"{profile}_origin_test_roc_{target}.csv")
                 continue
             common = dict(target_fpir=target, score_space=space, partition_labels=labels.to_numpy())
             fitted = {"global_safe": fit_global_threshold(cal, **common),
-                      "continuous_fiqa": fit_continuous_threshold(cal, **common)}
-            events, rows = [], []
+                      **{method: fit_continuous_threshold(cal, method=method, **common) for method in CONTINUOUS_METHODS}}
+            events, rows = [], {}
             for method, model in fitted.items():
                 tau = thresholds(model, test)
-                summary, event = _events_summary(test, test.score.to_numpy() >= tau,
-                                                test.true_identity_score.to_numpy() >= tau)
-                row = dict(compression_profile=profile, score_space=space, method=method, target_fpir=target,
-                           target_met_on_test=bool(summary["realized_fpir"] <= target), **summary, **diagnostic)
-                rows.append(row)
+                accepted, genuine_accepted = scores >= tau, genuine >= tau
+                summary, event = _events_summary(test, accepted, genuine_accepted)
+                rows[method] = dict(compression_profile=profile, score_space=space, method=method, target_fpir=target,
+                                    target_met_on_test=bool(summary["realized_fpir"] <= target), **summary, **diagnostic)
                 events.append(event)
                 models.append(dict(compression_profile=profile, target=target, method=method, model=model.as_dict()))
                 if details:
-                    out = test.assign(applied_threshold=tau, accepted=test.score.to_numpy() >= tau,
-                                      genuine_accepted=test.true_identity_score.to_numpy() >= tau)
-                    out.to_csv(Path(details) / f"{profile}_{method}_{target}.csv", index=False)
+                    out = test.assign(applied_threshold=tau, accepted=accepted, genuine_accepted=genuine_accepted)
+                    _write_details_csv(out, details / f"{profile}_{method}_{target}.csv")
             ids = test.loc[test.is_mated, "identity_id"]
             draws = cluster_rate_draws(ids, np.column_stack(events), resamples=config.get("bootstrap_resamples", 500))
-            for j, row in enumerate(rows):
+            columns = dict(zip(rows, draws.T, strict=True))
+            for j, row in enumerate(rows.values()):
                 row["tpir_cluster95_low"], row["tpir_cluster95_high"] = map(float, np.quantile(draws[:, j], [.025, .975]))
-            delta = draws[:, 1] - draws[:, 0]
-            low, high = np.quantile(delta, [.025, .975])
-            paired.append(dict(compression_profile=profile, target_fpir=target,
-                               continuous_minus_global_tpir=rows[1]["tpir"] - rows[0]["tpir"],
-                               continuous_minus_global_fpir=rows[1]["realized_fpir"] - rows[0]["realized_fpir"],
-                               delta_tpir_cluster95_low=float(low), delta_tpir_cluster95_high=float(high),
-                               both_target_met=all(r["target_met_on_test"] for r in rows),
-                               ci_scope="paired genuine-identity bootstrap, fixed gallery/threshold; not an FPIR guarantee"))
-            metrics.extend(rows)
+                row["ci_degenerate_zero_success"] = row["true_positive_count"] == 0
+            for reference, candidate, comparison in (
+                ("global_safe", "continuous_fiqa", "fiqa_minus_global"),
+                ("continuous_const", "continuous_fiqa", "fiqa_minus_const"),
+                ("global_safe", "continuous_const", "const_minus_global"),
+            ):
+                ref, cand = rows[reference], rows[candidate]
+                delta_tpir = cand["tpir"] - ref["tpir"]
+                delta_fpir = cand["realized_fpir"] - ref["realized_fpir"]
+                low, high = np.quantile(columns[candidate] - columns[reference], [.025, .975])
+                legacy = dict(continuous_minus_global_tpir=delta_tpir, continuous_minus_global_fpir=delta_fpir)
+                paired.append(dict(compression_profile=profile, score_space=space, target_fpir=target,
+                    comparison=comparison, reference_method=reference, candidate_method=candidate,
+                    delta_tpir=delta_tpir, delta_fpir=delta_fpir,
+                    delta_tpir_cluster95_low=float(low), delta_tpir_cluster95_high=float(high),
+                    both_target_met=ref["target_met_on_test"] and cand["target_met_on_test"],
+                    ci_scope="paired genuine-identity bootstrap, fixed gallery and thresholds",
+                    **(legacy if comparison == "fiqa_minus_global" else {})))
+            metrics.extend(rows.values())
     return pd.DataFrame(metrics), pd.DataFrame(paired), dict(models=models)
 
 
@@ -439,7 +518,7 @@ def evaluate_rank(population, vectors, codecs, dataset, *, details=None):
                     identity_id=population.loc[probes, "identity_id"].to_numpy(), distance=distance,
                     compression_profile=profile, score_space=space, distractors=distractors,
                     rank_search_limit=20)
-                detail.to_csv(Path(details) / f"{profile}_distractors_{int(distractors)}_probes.csv", index=False)
+                _write_details_csv(detail, Path(details) / f"{profile}_distractors_{int(distractors)}_probes.csv")
             for label in (["all", "1", "2", "3"] if dataset == "scface" else ["all"]):
                 part = frame if label == "all" else frame.loc[distance == label]
                 if part.empty:
@@ -477,8 +556,8 @@ def evaluate_pairs(population, vectors, quality, pairs, codecs, config, *, detai
                 columns = ["pair_id", "left_image_id", "right_image_id", "left_identity", "right_identity"]
                 decisions = tables["decisions"].merge(test[columns], on="pair_id", how="left", validate="many_to_one")
                 decisions["fiqa_score"] = decisions.left_image_id.map(q)
-                decisions.assign(group=group, fold=fold).to_csv(
-                    Path(details) / f"{group}_fold_{int(fold):02d}_decisions.csv", index=False)
+                _write_details_csv(decisions.assign(group=group, fold=fold),
+                                   Path(details) / f"{group}_fold_{int(fold):02d}_decisions.csv")
             metrics.append(tables["operating"].assign(group=group, fold=fold))
             paired.append(tables["paired"].assign(group=group, fold=fold))
             inventories.append(dict(group=group, **inventory))
@@ -490,7 +569,7 @@ def _science_hash():
     return source_fingerprints("research.experiments.facex_workflow", "research.embeddings.pytorch.facex_zoo")
 
 
-def write_analysis_summary(root, metrics):
+def analysis_overview(metrics):
     """Pool trial counts within declared conditions; never pool identity CIs."""
     dimensions = [c for c in ("dataset", "model_alias", "model_uid", "trained_on", "group",
                   "compression_profile", "method", "target_fpir", "target_fmr", "rank", "distance", "distractors")
@@ -500,7 +579,7 @@ def write_analysis_summary(root, metrics):
     records = []
     for names, part in metrics.groupby(dimensions, dropna=False, sort=False):
         row = dict(zip(dimensions, names))
-        row.update({c: float(part[c].sum()) for c in counts if part[c].notna().any()})
+        row.update({c: int(part[c].sum()) for c in counts if part[c].notna().any()})
         row.update(evaluation_rows=len(part),
                    dependence_note="pooled trial counts only; repeated identities/folds are not independent replications")
         for numerator, denominator, rate in (("true_positive_count", "mated_count", "pooled_tpir"),
@@ -510,9 +589,18 @@ def write_analysis_summary(root, metrics):
             if row.get(denominator, 0) > 0:
                 row[rate] = row[numerator] / row[denominator]
         if "target_met_on_test" in part and part.target_met_on_test.notna().any():
-            row["all_evaluation_rows_target_met"] = bool(part.target_met_on_test.dropna().all())
+            flags = part.target_met_on_test.dropna()
+            row.update(all_evaluation_rows_target_met=bool(flags.all()),
+                       target_exceeded_rows=int(flags.eq(False).sum()))
+            rate_column = "realized_fmr" if row.get("impostor_pairs", 0) else "realized_fpir"
+            if rate_column in part:
+                row.update(realized_rate_min=part[rate_column].min(), realized_rate_max=part[rate_column].max())
         records.append(row)
-    pd.DataFrame(records).to_csv(Path(root) / "overview.csv", index=False)
+    return pd.DataFrame(records)
+
+
+def write_analysis_summary(root, metrics):
+    analysis_overview(metrics).to_csv(Path(root) / "overview.csv", index=False)
 
 
 def run_workflow(config_path, *, datasets=None, output_root=None, keep_raw_results=None,
@@ -528,7 +616,7 @@ def run_workflow(config_path, *, datasets=None, output_root=None, keep_raw_resul
     if stage == "calibration_size":
         from research.experiments.facex_calibration_study import run_study
         keep = config.get("keep_raw_results", True) if keep_raw_results is None else bool(keep_raw_results)
-        return run_study(config, selected, _root(config, output_root), keep_raw_results=keep)
+        return run_study(config, selected, Path(output_root or config["output_root"]).resolve(), keep_raw_results=keep)
     handoff, models, populations, jobs, identity = _workload(config, selected)
     root = _root(config, output_root)
     index_path = root / "input_indexes" / (canonical_sha256(identity) + ".json")
@@ -578,15 +666,16 @@ def run_workflow(config_path, *, datasets=None, output_root=None, keep_raw_resul
                         for name, digest in record.items():
                             if sha256_file(work / name) != digest:
                                 raise ValueError("Interrupted result changed")
-                        metrics = pd.read_csv(metrics_file)
+                        metrics = _read_optional_csv(metrics_file)
                         paired = _read_optional_csv(paired_file)
                     else:
                         details = work / "details" / job
                         if keep:
                             details.mkdir(parents=True, exist_ok=True)
                         if dataset == "survface":
-                            metrics, paired, fitted = evaluate_survface(population, vectors, quality, codecs, config,
-                                                                      details=details if keep else None)
+                            metrics, paired, fitted = evaluate_survface(
+                                population, vectors, quality, codecs, config, details=details if keep else None,
+                                protocol=handoff.get(dataset, (None, None))[0])
                         elif dataset in ("tinyface", "scface"):
                             metrics, paired, fitted = evaluate_rank(population, vectors, codecs, dataset,
                                                                    details=details if keep else None)
@@ -634,6 +723,7 @@ def run_workflow(config_path, *, datasets=None, output_root=None, keep_raw_resul
                    completed_jobs=len(all_metrics), expected_jobs=sum(d in evaluation_datasets(config["models"][alias])
                        for alias in models for d in selected),
                    keep_raw_results=keep, formal_fpir_guarantee=False,
+                   detail_float_format="%.17g" if keep else None,
                    gallery_aggregation="SurvFace: mean of unit image embeddings then L2; TinyFace/SCFace: image gallery",
                     raw_retention_scope="details: SurvFace query scores/decisions, TinyFace/SCFace probe ranks, LFW/RFW pair decisions; input/resume caches and codecs retained",
                    protocol_scope="official test roles/pairs; researcher-defined calibration and cosine/PQ score spaces"))
@@ -654,14 +744,41 @@ def read_results(directory, *, expected_contract=None):
     contract = manifest.get("contract")
     if not isinstance(contract, dict) or not contract:
         raise ValueError("Result lacks its pinned contract")
-    prefix = "facex-fit-safety-" if manifest.get("study_stage") == "calibration_size" else "facex-"
+    is_calibration_size = manifest.get("study_stage") == "calibration_size"
+    prefix = "facex-fit-safety-" if is_calibration_size else "facex-"
     expected_uid = prefix + canonical_sha256(contract)[:24]
     if manifest.get("run_uid") != expected_uid or root.name != expected_uid:
         raise ValueError("Result UID, directory and contract mismatch")
     if expected_contract is not None and contract != expected_contract:
         raise ValueError("Result contract differs from the requested experiment")
-    for name, digest in manifest["files"].items():
-        if sha256_file(root / name) != digest:
+    expected_jobs = manifest.get("expected_jobs")
+    completed_jobs = manifest.get("completed_jobs")
+    if (type(expected_jobs) is not int or expected_jobs <= 0
+            or type(completed_jobs) is not int or completed_jobs != expected_jobs):
+        raise ValueError("Result is incomplete: expected_jobs must be positive and match completed_jobs")
+    files = manifest.get("files")
+    required = {"metrics.csv", "paired.csv", "overview.csv", "chatgpt_summary.json", "HOW_TO_READ.md"}
+    if not isinstance(files, dict) or not required <= files.keys():
+        missing = sorted(required - files.keys()) if isinstance(files, dict) else sorted(required)
+        raise ValueError(f"Result manifest lacks required files: {missing}")
+    resolved_root = root.resolve()
+    for name, digest in files.items():
+        relative = Path(name)
+        artifact = root / relative
+        if (relative.is_absolute() or not artifact.resolve().is_relative_to(resolved_root)
+                or not artifact.is_file() or sha256_file(artifact) != digest):
             raise ValueError(f"Published result changed: {name}")
-    return dict(manifest=manifest, metrics=pd.read_csv(root / "metrics.csv"),
+    metrics = _read_optional_csv(root / "metrics.csv")
+    if metrics.empty:
+        raise ValueError("Result metrics.csv contains no metric rows")
+    if is_calibration_size:
+        summary = json.loads((root / "chatgpt_summary.json").read_text(encoding="utf-8"))
+        parts = summary.get("summary_parts") if isinstance(summary, dict) else None
+        if not isinstance(parts, list) or not parts or any(
+            not isinstance(part, dict) or not isinstance(part.get("path"), str)
+            or not part["path"].startswith("summary_parts/") or part["path"] not in files
+            for part in parts
+        ):
+            raise ValueError("Calibration size result lacks required summary_parts in manifest files")
+    return dict(report_dir=resolved_root, manifest=manifest, metrics=metrics,
                 paired=_read_optional_csv(root / "paired.csv"))

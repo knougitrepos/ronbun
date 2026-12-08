@@ -120,8 +120,10 @@ def test_pair_detail_retention_matches_aggregate_metrics(tmp_path, dataset, keep
     files = list(details.glob("*.csv"))
     assert len(files) == int(keep)
     if keep:
-        raw = pd.read_csv(files[0])
-        assert len(raw) == 400 * 3
+        raw = pd.read_csv(files[0], float_precision="round_trip")
+        assert set(raw.method) == {"global_safe", "fiqa_5bin", "continuous_const", "continuous_fiqa"}
+        assert len(raw) == 400 * 4
+        assert raw.accepted.eq(raw.pair_score.ge(raw.applied_threshold)).all()
         assert raw[["left_image_id", "right_image_id", "fiqa_score"]].notna().all().all()
         for row in metrics.itertuples():
             sample = raw.loc[raw.method.eq(row.method)]

@@ -138,14 +138,92 @@ def test_compression_is_an_explicit_followup_config(tmp_path, inventory):
     assert cfg['compression']['scface'][1]['family'] == 'pca'
 
 
-@pytest.mark.parametrize('purpose', ['local_protocol_baseline', 'paper_baseline', 'diagnostic_control'])
-def test_notebook_forwards_inventory_purpose_and_origin_first(tmp_path, monkeypatch, purpose):
+@pytest.mark.parametrize("purpose, origin_only, include_pairs", [
+    ("local_protocol_baseline", True, True),
+    ("paper_baseline", False, True),
+    ("diagnostic_control", False, True),
+    ("local_protocol_baseline", False, "true"),
+    ("local_protocol_baseline", False, True),  # this fixture contains only SCFace
+])
+def test_pair_expansion_rejects_invalid_scope_before_registration(tmp_path, monkeypatch, inventory,
+                                                                  purpose, origin_only, include_pairs):
+    path, _, _ = inventory
+    monkeypatch.setattr(f, "register_facex_export", lambda *a: pytest.fail("Invalid scope reached registry"))
+    with pytest.raises(ValueError, match="Pair benchmarks|include_pair_benchmarks"):
+        f.write_inventory_config(path, "baseline", tmp_path, tmp_path / "pairs.yaml", purpose=purpose,
+                                 origin_only=origin_only, include_pair_benchmarks=include_pairs)
+
+
+@pytest.mark.parametrize("unseen", [False, None])
+def test_pair_expansion_requires_explicit_fr_unseen_survface(tmp_path, monkeypatch, inventory, unseen):
+    path, data, meta = inventory
+    data["selection"]["rows"][0].update(dataset="survface", recipe="resize_only")
+    data["models"][0].update(dataset="survface", recipe="resize_only", training_dataset="survface",
+                             evaluation_datasets=["survface"])
+    data["selection"]["reproduction_scope"]["populations"] = {"survface": {"local_training": [4255, 176205]}}
+    meta.update(dataset="survface", protocol_record={"images": 176205, "calibration_unseen_in_fr": unseen},
+                preprocessing={"alignment_policy": {"method": "resize_only"}})
+    meta["source_config"]["dataset"]["num_classes"] = 4255
+    path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(f, "register_facex_export", lambda *a: pytest.fail("Invalid scope reached registry"))
+    with pytest.raises(ValueError, match="calibration_unseen_in_fr=False|FR-unseen"):
+        f.write_inventory_config(path, "baseline", tmp_path, tmp_path / "pairs.yaml",
+                                 origin_only=False, include_pair_benchmarks=True)
+
+
+def test_legacy_survface_transfer_requires_pinned_roles_with_no_fr_exposure():
+    import pandas as pd
+    from research.experiments.facex_workflow import inventory_pair_transfer_eligible
+
+    record = dict(roles_sha256="roles", training_identity_sha256="training_ids")
+    meta = dict(dataset="survface", protocol_record=record.copy(), preprocessing={"alignment_policy": {"method": "resize_only"}})
+    population = pd.DataFrame(dict(role=["calibration_fit", "calibration_safety", "calibration_gallery"], fr_train=[0, 0, 1]))
+    assert inventory_pair_transfer_eligible(meta, record, population)
+    assert not inventory_pair_transfer_eligible(meta, record, population.iloc[1:])
+    assert not inventory_pair_transfer_eligible(meta, {**record, "roles_sha256": "wrong"}, population)
+    assert not inventory_pair_transfer_eligible({**meta, "input_geometry": {}}, record, population)
+    population.loc[0, "fr_train"] = 1
+    assert not inventory_pair_transfer_eligible(meta, record, population)
+
+
+def test_selected_inventory_supports_exact_twenty_job_compression_plan(tmp_path):
+    from research.experiments.facex_workflow import _config, inspect_workflow
+
+    path = Path("F:/models/facex/selected/ucface_recipes_v1/inventories") / (
+        "a0d381e891e1daec6db2314abfb1a0ed85fbdd92c5118026d895deea965c27e6.json")
+    if not path.is_file():
+        pytest.skip("Pinned completed local inventory is not mounted")
+    baseline = Path(__file__).resolve().parents[2] / "configs/experiments/facex_workflow.yaml"
+    assert f.sha256_file(path) == "38729d44114a71c2bd9b54b7b616e904247576b3861365ac4ef2a30bd1b41fc9"
+    output = f.write_inventory_config(path, baseline, tmp_path / "registry", tmp_path / "compression_with_pairs.yaml",
+                                      origin_only=False, include_pair_benchmarks=True)
+    cfg, base = _config(output), _config(baseline)
+    assert cfg["compression"] == base["compression"] and cfg["pairs"] == base["pairs"]
+    assert len(cfg["models"]) == 12
+    for spec in cfg["models"].values():
+        ds = spec["training_dataset"]
+        assert spec["evaluation_datasets"] == (["survface", "lfw", "rfw"] if ds == "survface" else [ds])
+    plan = inspect_workflow(output).set_index("dataset")
+    assert plan.selected_models.to_dict() == dict(survface=4, tinyface=4, scface=4, lfw=4, rfw=4)
+    assert plan.selected_models.sum() == 20 and plan.protocol_ready.all()
+    assert plan.loc["survface", "fr_identities"] == 4255
+    assert not plan.loc["survface", "calibration_fr_seen"]
+    assert plan.loc["lfw", "model_aliases"] == plan.loc["rfw", "model_aliases"] == plan.loc["survface", "model_aliases"]
+
+
+@pytest.mark.parametrize('purpose, origin_only, include_pairs, phase', [
+    ('local_protocol_baseline', False, False, 'compression'),
+    ('local_protocol_baseline', False, True, 'compression_with_pairs'),
+    ('paper_baseline', True, False, 'origin'),
+    ('diagnostic_control', True, False, 'origin'),
+])
+def test_notebook_forwards_inventory_purpose_and_requested_phase(tmp_path, monkeypatch, purpose, origin_only, include_pairs, phase):
     from research.experiments import facex_workflow, facex_comparison
     root = Path(__file__).resolve().parents[2]
     monkeypatch.chdir(root)
     calls = []
     def write(*args, **kwargs):
-        calls.append(kwargs)
+        calls.append((args, kwargs))
         return tmp_path / 'origin.yaml'
     monkeypatch.setattr(f, 'write_inventory_config', write)
     monkeypatch.setattr(facex_workflow, 'prepare_inputs', lambda *a, **kw: {'input_index':'unused'})
@@ -153,10 +231,18 @@ def test_notebook_forwards_inventory_purpose_and_origin_first(tmp_path, monkeypa
     cells = [c for c in json.loads((root/'notebooks/02_inputs.ipynb').read_text(encoding='utf-8'))['cells'] if c['cell_type']=='code']
     scope = {'display':lambda *a: None}
     exec(compile(''.join(cells[0]['source']), '02:settings', 'exec'), scope)
-    scope.update(EXECUTE=True, MODEL_INVENTORY=tmp_path/'inventory.json', INVENTORY_PURPOSE=purpose)
+    inv_path = tmp_path / 'inventory.json'
+    inv_path.write_text('{}', encoding='utf-8')
+    scope.update(EXECUTE=True, MODEL_INVENTORY=inv_path, INVENTORY_PURPOSE=purpose,
+                 INVENTORY_ORIGIN_ONLY=origin_only, INVENTORY_INCLUDE_PAIR_BENCHMARKS=include_pairs, OUTPUT_ROOT=tmp_path)
     for cell in cells[1:]:
         exec(compile(''.join(cell['source']), '02:run', 'exec'), scope)
-    assert calls == [dict(purpose=purpose, origin_only=True)]
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[0] == inv_path
+    assert args[3] == tmp_path / 'configs' / f'{purpose}_{f.sha256_file(inv_path)[:12]}_{phase}.yaml'
+    assert kwargs == dict(purpose=purpose, origin_only=origin_only, include_pair_benchmarks=include_pairs)
+    assert scope['CONFIG_PATH'] == tmp_path / 'origin.yaml'
 
 
 def test_paper_baseline_inventory_enforces_origin_only_and_protocol_handoff(tmp_path, inventory):

@@ -4,7 +4,7 @@ import hashlib
 import numpy as np
 import pandas as pd
 
-from research.calibration.continuous import _fit_continuous_quantile
+from research.calibration.continuous import CONTINUOUS_METHODS, FBCC_METHODS, _fit_continuous_quantile
 
 
 def fit_safety_learning_curve(calibration, partition_labels, *, target, score_space,
@@ -70,18 +70,19 @@ def fit_safety_learning_curve(calibration, partition_labels, *, target, score_sp
                     scope="inner original-fit identities only; correlated folds/subsets; no optimal FR split claim")
                 if min(len(fit), len(safety)) < 20 or valid.empty:
                     records.extend(dict(**common, method=m, status="insufficient_rows")
-                                   for m in ("global_safe", "continuous_fiqa"))
+                                   for m in FBCC_METHODS)
                     continue
                 # Same non-mated fitting/offset engines as the main experiment.
                 # Do not invent genuine rows to satisfy its evaluation validator.
                 global_tau = max(choose_non_mated_fpir_threshold(part.score.to_numpy(),
                     np.zeros(len(part), dtype=bool), target_fpir=target) for part in (fit, safety))
-                model, _ = _fit_continuous_quantile(fit, features=("fiqa_score",), target_fpir=target,
-                    method="continuous_fiqa", score_space=score_space, knots=(1/3, 2/3),
-                    smoothing=.01, ridge=.001, max_iterations=2000, margin_slope_cap=.95)
-                offset = _heldout_safety_offset(safety.score.to_numpy(), model.predict(safety), target_fpir=target)
-                predictions = {"global_safe": np.full(len(valid), global_tau),
-                               "continuous_fiqa": model.predict(valid) + offset}
+                predictions = {"global_safe": np.full(len(valid), global_tau)}
+                for method in CONTINUOUS_METHODS:
+                    model, _ = _fit_continuous_quantile(fit, features=() if method == "continuous_const" else ("fiqa_score",),
+                        target_fpir=target, method=method, score_space=score_space, knots=(1/3, 2/3),
+                        smoothing=.01, ridge=.001, max_iterations=2000, margin_slope_cap=.95)
+                    offset = _heldout_safety_offset(safety.score.to_numpy(), model.predict(safety), target_fpir=target)
+                    predictions[method] = model.predict(valid) + offset
                 for method, tau in predictions.items():
                     residual = valid.score.to_numpy() - tau
                     count = int((residual >= 0).sum())

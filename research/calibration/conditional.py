@@ -323,6 +323,17 @@ def _empirical_non_mated_fpir(
     return float(np.mean(scores >= float(threshold)))
 
 
+def safety_decision_summary(sample_ids, scores, thresholds, target):
+    """Summarize the applied float64 decisions on non-mated safety rows."""
+    order = np.argsort(np.asarray(sample_ids, dtype=str))
+    accepted = np.asarray(scores, dtype=np.float64) >= np.asarray(thresholds, dtype=np.float64)
+    count = int(accepted.sum())
+    rate = count / len(accepted) if len(accepted) else None
+    return dict(safety_non_mated_count=len(accepted), safety_false_accepts=count,
+                safety_realized_fpir=rate, safety_target_met=rate <= target if rate is not None else None,
+                safety_decision_sha256=hashlib.sha256(accepted[order].astype(np.uint8).tobytes()).hexdigest())
+
+
 def fit_conditional_threshold(
     calibration: pd.DataFrame,
     *,
@@ -336,6 +347,7 @@ def fit_conditional_threshold(
     partition_seed: int = 8972,
     partition_column: str | None = None,
     score_space: str,
+    partition_labels=None,
 ) -> ConditionalThresholdModel:
     """Fit quality bins, partial pooling, and a held-out safety threshold."""
 
@@ -351,12 +363,12 @@ def fit_conditional_threshold(
     minimum = int(minimum_group_non_mated)
     if minimum <= 0:
         raise ValueError("minimum_group_non_mated must be positive")
-    partition = deterministic_calibration_partition(
+    partition = (deterministic_calibration_partition(
         rows,
         safety_fraction=safety_fraction,
         seed=partition_seed,
         partition_column=partition_column,
-    )
+    ) if partition_labels is None else explicit_calibration_partition(rows, partition_labels))
     fit = rows.loc[partition.eq("fit")].copy()
     safety = rows.loc[partition.eq("safety")].copy()
     if fit.empty:
@@ -369,10 +381,9 @@ def fit_conditional_threshold(
     fit["quality_group"] = assign_quality_groups(
         fit[quality_column], cutpoints=cutpoints, labels=labels
     )
-    if not safety.empty:
-        safety["quality_group"] = assign_quality_groups(
-            safety[quality_column], cutpoints=cutpoints, labels=labels
-        )
+    safety["quality_group"] = assign_quality_groups(
+        safety[quality_column], cutpoints=cutpoints, labels=labels
+    )
 
     global_fit = _threshold(fit, score_column=score_column, target_fpir=target)
     global_safety = (
@@ -389,11 +400,7 @@ def fit_conditional_threshold(
     for label in labels:
         fit_group = fit.loc[fit["quality_group"].eq(label)]
         fit_non_mated = int((~fit_group["is_mated"]).sum())
-        safety_group = (
-            safety.loc[safety["quality_group"].eq(label)]
-            if not safety.empty
-            else safety
-        )
+        safety_group = safety.loc[safety["quality_group"].eq(label)]
         safety_non_mated = int((~safety_group["is_mated"]).sum())
         fallback = fit_non_mated < minimum
         raw_threshold = (
@@ -477,6 +484,12 @@ def fit_conditional_threshold(
             )
         )
 
+    safety_non_mated = safety.loc[~safety.is_mated]
+    final_thresholds = {group.name: group.final_threshold for group in group_models}
+    safety_summary = safety_decision_summary(
+        safety_non_mated.sample_id, safety_non_mated[score_column],
+        safety_non_mated["quality_group"].map(final_thresholds), target,
+    )
     return ConditionalThresholdModel(
         method=(
             f"fiqa_{len(labels)}bin_conservative_shrunk_safe"
@@ -512,6 +525,10 @@ def fit_conditional_threshold(
                 "threshold_before_safety=max(raw_group_threshold, "
                 "linear_partial_pooling_threshold)"
             ),
+            **safety_summary,
+            **({"method": "explicit_manifest_labels", "assignment_sha256": canonical_sha256(
+                rows[["sample_id", "identity_id"]].assign(role=partition.to_numpy()).to_dict("records"))}
+               if partition_labels is not None else {}),
         },
         score_space=str(score_space),
     )
@@ -556,11 +573,9 @@ def fit_global_threshold(
         score_column=score_column,
         threshold=final,
     )
-    safety_fpir = _empirical_non_mated_fpir(
-        safety,
-        score_column=score_column,
-        threshold=final,
-    )
+    safety_non_mated = safety.loc[~safety.is_mated]
+    safety_summary = safety_decision_summary(safety_non_mated.sample_id, safety_non_mated[score_column], final, target)
+    safety_fpir = safety_summary["safety_realized_fpir"]
     group = ThresholdGroup(
         name="all",
         fit_non_mated_count=int((~fit["is_mated"]).sum()),
@@ -604,6 +619,7 @@ def fit_global_threshold(
             "thresholds_fit_on": "fit_only",
             "empirical_threshold_rule": EMPIRICAL_THRESHOLD_RULE,
             "safety_rule": "max(fit_threshold, heldout_threshold)",
+            **safety_summary,
             **({"method": "explicit_manifest_labels", "assignment_sha256": canonical_sha256(
                 rows[["sample_id", "identity_id"]].assign(role=partition.to_numpy()).to_dict("records"))}
                if partition_labels is not None else {}),

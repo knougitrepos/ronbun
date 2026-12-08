@@ -6,10 +6,9 @@ import numpy as np
 import pandas as pd
 
 from research.calibration.conditional import assign_quality_groups
+from research.calibration.continuous import CONTINUOUS_METHODS
 from research.evaluation.metrics import wilson_score_interval
-from research.experiments.origin_vs_pq_calibration import _fit_models
-
-METHODS = ("global_safe", "fiqa_5bin", "continuous_fiqa")
+from research.experiments.origin_vs_pq_calibration import METHODS, _fit_models
 
 
 def pair_scores(vectors, pairs, image_ids, *, codec=None, batch_size=128):
@@ -73,7 +72,7 @@ def accuracy_threshold(scores, genuine):
 
 
 def thresholds(model, frame):
-    if model.method == "continuous_fiqa":
+    if model.method in CONTINUOUS_METHODS:
         return model.predict(frame)
     if model.quality_column is None:
         return np.full(len(frame), model.global_final_threshold)
@@ -87,8 +86,11 @@ def _pair_model_payload(model):
     # the actual pairwise estimand, without modifying the 1:N engine or artifacts.
     def rename(value):
         if isinstance(value, dict):
-            return {k.replace("fpir", "fmr").replace("non_mated", "impostor"): rename(v)
-                    for k, v in value.items()}
+            renamed = {k.replace("fpir", "fmr").replace("non_mated", "impostor"): rename(v)
+                       for k, v in value.items()}
+            if "safety_decision_sha256" in value:
+                renamed["safety_non_mated_count"] = value["safety_non_mated_count"]
+            return renamed
         if isinstance(value, (list, tuple)):
             return [rename(v) for v in value]
         return value
@@ -118,31 +120,32 @@ def evaluate_fold(scored, quality, calibration, test, *, seed, settings, keep_de
                               size=settings.resamples)
     denominator = weights @ sizes
     tables = {k: [] for k in ("operating", "diagnostic", "accuracy_cv", "paired", "models", "decisions")}
-    bootstrap, events, operational = {}, {}, {}
+    bootstrap, operational = {}, {}
     for profile, scores in scored.groupby("compression_profile", sort=False):
         space = scores.score_space.iloc[0]
         series = scores.set_index("pair_id").pair_score
         cal = _frame(calibration, series, quality)
         tst = _frame(test, series, quality)
+        scores64 = tst.score.to_numpy(dtype=np.float64)
         # Standard pair-fold accuracy baseline uses all remaining nine folds.
         other = scores.loc[~scores.pair_id.isin(test.pair_id)]
         acc_tau = accuracy_threshold(other.pair_score, other.is_genuine)
-        acc_correct = int(((tst.score.to_numpy() >= acc_tau) == labels).sum())
+        acc_correct = int(((scores64 >= acc_tau) == labels).sum())
         tables["accuracy_cv"].append(dict(compression_profile=profile, score_space=space,
             threshold=acc_tau, calibration_pairs=len(other), test_pairs=len(test),
             correct_count=acc_correct, accuracy=acc_correct / len(test),
             threshold_policy="nine_fold_accuracy_max_global", threshold_fit_on_test=False))
         for target in settings.target_fpirs:
-            models = _fit_models(cal, space, seed, target, settings)
+            models = _fit_models(cal, space, seed, target, settings, partition_labels=cal.get("calibration_role"))
             for method, model in models.items():
                 key = (profile, method, target)
                 base = dict(compression_profile=profile, score_space=space, method=method, target_fmr=target)
                 tau = thresholds(model, tst)
-                accepted = tst.score.to_numpy() >= tau
+                accepted = scores64 >= tau
                 tp, fp = int(accepted[labels].sum()), int(accepted[~labels].sum())
                 cluster_success = np.bincount(cluster, weights=accepted[labels], minlength=len(identities))
                 boot = (weights @ cluster_success) / denominator
-                bootstrap[key], events[key] = boot, accepted
+                bootstrap[key] = boot
                 fmr, tar = fp / nneg, tp / npos
                 low, high = wilson_score_interval(fp, nneg)
                 tar_low, tar_high = np.quantile(boot, [.025, .975])
@@ -153,9 +156,10 @@ def evaluate_fold(scored, quality, calibration, test, *, seed, settings, keep_de
                     operating_accuracy=(tp+nneg-fp)/len(test), target_met_on_test=fmr <= target,
                     fmr_wilson95_nominal_low=low, fmr_wilson95_nominal_high=high,
                     tar_identity_bootstrap95_low=float(tar_low), tar_identity_bootstrap95_high=float(tar_high),
+                    ci_degenerate_zero_success=tp == 0,
                     threshold_min=float(tau.min()), threshold_max=float(tau.max()),
                     threshold_fit_on_test=False, formal_fmr_guarantee=False))
-                residual = tst.score.to_numpy() - tau
+                residual = scores64 - tau
                 for coordinate in settings.diagnostic_fpir_grid:
                     if not 0 < coordinate < 1:
                         continue
@@ -174,21 +178,18 @@ def evaluate_fold(scored, quality, calibration, test, *, seed, settings, keep_de
     profiles = list(scored.compression_profile.unique())
     for target in settings.target_fpirs:
         for profile in profiles:
-            for method in METHODS[1:]:
-                candidate, reference = (profile, method, target), (profile, "global_safe", target)
-                diff = bootstrap[candidate] - bootstrap[reference]
-                low, high = np.quantile(diff, [.025, .975])
+            pairs = [("method_minus_global", profile, "global_safe", method) for method in METHODS[1:]]
+            pairs.append(("method_minus_const", profile, "continuous_const", "continuous_fiqa"))
+            if profile != origin_profile:
+                pairs.extend(("compressed_minus_origin", origin_profile, method, method) for method in METHODS)
+            for comparison, ref_profile, ref_method, method in pairs:
+                reference, candidate = (ref_profile, ref_method, target), (profile, method, target)
+                ref_fmr, ref_tar = operational[reference]
+                fmr, tar = operational[candidate]
+                low, high = np.quantile(bootstrap[candidate] - bootstrap[reference], [.025, .975])
                 tables["paired"].append(dict(compression_profile=profile, method=method, target_fmr=target,
-                    comparison="method_minus_global", tar_difference=operational[candidate][1]-operational[reference][1],
-                    reference_fmr=operational[reference][0], candidate_fmr=operational[candidate][0],
-                    paired_identity_bootstrap95_low=float(low), paired_identity_bootstrap95_high=float(high)))
-            if profile == origin_profile:
-                continue
-            for method in METHODS:
-                a, b = (origin_profile, method, target), (profile, method, target)
-                low, high = np.quantile(bootstrap[b]-bootstrap[a], [.025, .975])
-                tables["paired"].append(dict(compression_profile=profile, method=method, target_fmr=target,
-                    comparison="compressed_minus_origin", tar_difference=operational[b][1]-operational[a][1],
-                    reference_fmr=operational[a][0], candidate_fmr=operational[b][0],
+                    comparison=comparison, reference_method=ref_method, reference_profile=ref_profile,
+                    tar_difference=tar-ref_tar, reference_fmr=ref_fmr, candidate_fmr=fmr,
+                    fmr_difference=fmr-ref_fmr, both_target_met=max(ref_fmr, fmr) <= target,
                     paired_identity_bootstrap95_low=float(low), paired_identity_bootstrap95_high=float(high)))
     return {name: pd.DataFrame(rows) for name, rows in tables.items()}

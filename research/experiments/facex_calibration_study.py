@@ -33,7 +33,8 @@ def validate_baseline(config, baseline, selected):
     exclude = {"study", "sample_efficiency", "keep_raw_results"}
     if {k: v for k, v in config.items() if k not in exclude} != {k: v for k, v in previous["config"].items() if k not in exclude}:
         raise ValueError("Stage 2 must keep the baseline model, protocol, quality and codec configuration")
-    _, models, _, _, identity = _workload(config, previous["datasets"])
+    study_config = {**config, "study": {**config.get("study", {}), "stage": "calibration_size"}}
+    _, models, _, _, identity = _workload(study_config, previous["datasets"])
     if identity != previous["inputs"]["identity"]:
         raise ValueError("Baseline input/model/code lineage changed; create a new baseline")
     return path, manifest, models
@@ -79,8 +80,8 @@ def write_summary_parts(root, metrics):
     return parts
 
 
-def diagnostics(population, vectors, quality, codecs, dataset, config, pairs=None):
-    from research.experiments.facex_workflow import rank_scores, _gallery, normalize
+def diagnostics(population, vectors, quality, codecs, dataset, config, pairs=None, *, protocol=None):
+    from research.experiments.facex_workflow import rank_scores, _gallery, normalize, origin_roc_only
     from research.protocols.facex_handoff import pair_partition
     from research.evaluation.lfw_verification import pair_scores, _frame
     setting = config.get("sample_efficiency", {})
@@ -90,6 +91,8 @@ def diagnostics(population, vectors, quality, codecs, dataset, config, pairs=Non
                 inner_safety_fraction=setting.get("inner_safety_fraction", .3))
     tables = []
     if dataset == "survface":
+        if origin_roc_only(config, protocol, population):
+            raise ValueError("Origin reference or FR-seen calibration models cannot run calibration_size")
         # Exclude final safety, registered probes and all test rows before scoring.
         mask = population.role.eq("calibration_fit").to_numpy()
         rows = population.loc[mask].reset_index(drop=True)
@@ -124,9 +127,10 @@ def diagnostics(population, vectors, quality, codecs, dataset, config, pairs=Non
 
 
 def run_study(config, selected, root, *, keep_raw_results):
-    from research.experiments.facex_workflow import _population, _science_hash, evaluation_datasets, read_results
+    from research.experiments.facex_workflow import _population, _root, _science_hash, evaluation_datasets, read_results
     from research.protocols.facex_handoff import load_handoff
     baseline, prior, models = validate_baseline(config, config["study"].get("baseline_report"), selected)
+    root = _root(config, root)
     contract = dict(config=config, datasets=selected, science=_science_hash(),
         baseline_report=str(baseline), baseline_run_uid=prior["run_uid"],
         baseline_manifest_sha256=sha256_file(baseline / "run_manifest.json"),
@@ -160,7 +164,8 @@ def run_study(config, selected, root, *, keep_raw_results):
                         raise ValueError("Baseline input manifest changed")
                     _, population, vectors, _, quality = read_inputs(item["path"], expected_uid=spec.model_uid)
                     pairs = _population(config, handoff, dataset)[1] if dataset in ("lfw", "rfw") else None
-                    table = diagnostics(population, vectors, quality, codecs, dataset, config, pairs)
+                    table = diagnostics(population, vectors, quality, codecs, dataset, config, pairs,
+                                        protocol=handoff.get(dataset, (None, None))[0])
                     all_tables.append(table.assign(dataset=dataset, model_alias=alias, model_uid=spec.model_uid))
         metrics = pd.concat(all_tables, ignore_index=True)
         metrics.to_csv(work / "metrics.csv", index=False)

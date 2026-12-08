@@ -1,7 +1,22 @@
 # FaceX-Zoo → ronbun 실험 실행과 결과 해석
 
-2026-10-23 KST. 현재 진입점은 01 → 02 → 03 → 04이다. 첫 설정 셀의
-CONFIG_PATH, DATASETS, OUTPUT_ROOT, EXECUTE, KEEP_RAW_RESULTS를 확인하고 커널을 재시작한다.
+인벤토리를 처음 연결할 때는 02 → 01 → 03 → 04 순으로 실행한다. 02가 출력한 YAML과 데이터셋을
+01과 03에 지정한다. 설정 YAML이 이미 확정된 경우 01에서 먼저 점검해도 된다.
+Python 모듈 변경 후 각 노트북의 커널을 재시작하고 첫 설정 셀부터 실행한다.
+02와 03의 `EXECUTE` 기본값은 `False`다.
+
+## 선택 인벤토리의 본실험 실행값
+
+`MODEL_INVENTORY`는 아래 완료 인벤토리이며, SHA-256은 `38729d44114a71c2bd9b54b7b616e904247576b3861365ac4ef2a30bd1b41fc9`다.
+
+```python
+MODEL_INVENTORY = Path("F:/models/facex/selected/ucface_recipes_v1/inventories/a0d381e891e1daec6db2314abfb1a0ed85fbdd92c5118026d895deea965c27e6.json")
+```
+
+1. **02**에서 기본 `CONFIG_PATH = PROJECT_ROOT / "configs/experiments/facex_workflow.yaml"`과 위 인벤토리를 사용한다. `INVENTORY_PURPOSE = "local_protocol_baseline"`, `INVENTORY_ORIGIN_ONLY = False`, `INVENTORY_INCLUDE_PAIR_BENCHMARKS = True`, `INVENTORY_CONFIG_PATH = None`, `DATASETS = None`, `PERSIST_ORIGIN_TO_DB = False`를 지정한다. `OUTPUT_ROOT = Path("F:/ronbun_results/facex_workflow")`, `MODEL_REGISTRY_ROOT = OUTPUT_ROOT / "registry"`를 사용한다. 실제 입력 준비 시 `EXECUTE = True`로 실행한다.
+2. **01**에서 `CONFIG_PATH = Path("F:/ronbun_results/facex_workflow/configs/local_protocol_baseline_38729d44114a_compression_with_pairs.yaml")`, `DATASETS = None`, `CHECK_ROLE_IMAGE_HASHES = False`를 지정한다. 데이터셋별 4개 모델과 총 20개 작업을 확인한다. SurvFace 모델 4개는 SurvFace·LFW·RFW에서 각각 평가한다. 정렬된 TinyFace와 SCFace 모델은 각 4개를 자기 데이터셋에서 평가한다.
+3. **03**에서 01과 같은 `CONFIG_PATH`, 02와 같은 `OUTPUT_ROOT`, `DATASETS = None`, `STUDY_STAGE = "baseline"`, `BASELINE_REPORT = None`, `KEEP_RAW_RESULTS = True`, `EXECUTE = True`를 지정한다. 상세 CSV 보존 시 04에서 사후 진단을 볼 수 있다.
+4. **04**에서 `REPORT_DIR`에 03이 출력한 정확한 `report_dir`을 지정한다. `REFERENCE_REPORT_DIR`, `WD_ZERO_REPORT_DIR`, `OUTPUT_BN_REPORT_DIR`는 모두 `None`으로 둔다.
 
 ## 합의한 실행 단계 — 2026-10-25
 
@@ -33,8 +48,8 @@ Stage 2 읽기 순서: HOW_TO_READ.md → chatgpt_summary.json → overview.csv 
 중첩 subset 간 독립성을 가정한 확정적 보장으로 읽지 않는다.
 `insufficient_rows`도 표에 보존한다. inner fit/safety 각 20개 미만 또는 validation 부재 조건은
 모델을 fit하지 않았다는 뜻이며, 완료 artifact가 모든 조건의 유효한 추정을 의미하지 않는다.
-이 단계는 Global-safe와 Continuous-FIQA의 FPIR/FMR·pinball 안정성 진단이며 test TPIR/TAR 개선을
-선택하거나 입증하지 않는다. 최종 기준 실험의 TPIR@20/TAR와 구분한다.
+`global_safe`, `continuous_const`, `continuous_fiqa`는 같은 inner split과 `assignment_sha256`을 공유한다.
+세 방법의 validation FPIR/FMR·pinball 안정성을 비교하며, 운영 TPIR@20/TAR는 기준 실험에서 읽는다.
 
 Stage 2는 집계표만 생성한다. KEEP_RAW_RESULTS와 무관하게 상세 scores/identities를 새로 저장하지 않으며
 기준 run의 입력·codec·모델은 보존한다. manifest에 기준 run ID/hash와 보존 정책을 기록한다.
@@ -64,11 +79,19 @@ ronbun YAML의 handoff를 그 경로로 지정한다. 최초 handoff.json과 이
 자동으로 최신 index를 선택하지 않는다. 같은 데이터셋의 분할 변경은 별도 namespace를 사용한다.
 SCFace 50/80은 seed8972의 연구 분할이며 저자의 정확한 ID 분할 재현이라고 주장하지 않는다.
 
+01의 `CHECK_ROLE_IMAGE_HASHES=True`는 선택한 SurvFace·TinyFace·SCFace의 역할 목록에 있는
+모든 원본 파일을 읽어 SHA-256을 비교한다. 각 경계의 `shared_sha256`은 양쪽에 존재하는 서로 다른
+해시 수이며, `left_images`와 `right_images`는 그 해시를 가진 실제 역할 행 수다. `kind=role`은
+역할 간 비교이고, `kind=fr_train`은 전체 FR 학습 이미지와 FR 미사용 보정·시험 역할 간 비교다.
+동일 해시가 여러 경계에 포함될 수 있다. 이 점검은 원본 파일이나 공식 역할·분모를 변경하지 않으며,
+재인코딩이나 인접 프레임은 탐지하지 않는다. 전체 파일을 읽는 데 시간이 걸려 기본값은 `False`다.
+
 완료된 비-smoke export를 `py -3.11 -m research.embeddings.facex_zoo EXPORT --registry-root DIR`로
 등록하고 `configs/experiments/facex_workflow.yaml`의 models에 alias, spec, training_dataset을 지정한다.
 등록할 정식 학습 export가 없으면 01의 상태는 model_specs_required이다. 모델을 추측하거나 최신 파일을 선택하지 않는다.
-02는 CUDA에서 1024D unit embedding, raw norm, CR-FIQA(L)를 생성한다. CR-FIQA가 기본이며
+02는 CUDA에서 1024D unit embedding과 raw norm을 생성한다. 보정 평가에서는 CR-FIQA(L)가 기본이며
 raw_norm 품질 신호는 YAML에서 명시적으로 선택하는 별도 실험이다. 변형은 별도 입력·결과 UID를 만든다.
+SurvFace Origin 시험 ROC 전용 구성에서는 품질 추론을 생략한다.
 입력 이미지는 export의 preprocessing.alignment_policy를 읽어 전체 이미지를112×112 resize한다.
 bicubic 또는 bilinear를 동일하게 적용하고 실제 정책을 cache key/progress/manifest에 기록한다.
 정책 누락·지원하지 않는 보간/크기/geometry는 입력 추출 전에 거부한다. 임의 기본값으로 대체하지 않는다.
@@ -124,13 +147,25 @@ datasets는 설정과 실행 인자 모두 중복 없는 비어 있지 않은 �
 먼저 HOW_TO_READ.md, chatgpt_summary.json, overview.csv 순으로 읽는다.
 그다음 summary_parts가 지정하는 모델·데이터셋별 metrics/paired를 선택한다.
 overview는 fold별 trial 수를 합산한 설명용 요약이며 반복 인물을 독립 표본으로 취급한 CI를 만들지 않는다.
+`target_exceeded_rows`는 개별 목표 초과 평가 행 수이고, `realized_rate_min/max`는 행별 FPIR/FMR의 범위다.
+LFW/RFW에서 합산 FMR이 목표 안에 들어도 일부 fold가 초과할 수 있다. Pair verification 표는 각 방법의
+합산 TAR/FMR, 초과 fold 수와 전체 fold 수, 최대 fold FMR을 데이터셋·그룹·모델·압축·목표별로 보여준다.
 metrics에는 모든 선택 모델·데이터셋·압축·목표조건이 포함된다. 분모·성공/오류수·미완료 작업을 확인한다.
 SurvFace의 TPIR@20은 genuine identity의 Top20 포함과 genuine score의 threshold 통과를 모두 요구한다.
 rank_failure_count는 threshold와 무관한 순위 실패이고 threshold_failure_count는 Top20 안에서의 거부이다.
 Continuous는 비등록자 조건부quantile을 학습하며 TPIR을 직접 최대화하거나 순위를 복구하지 않는다.
 
-주 비교는 동일fit/safety에서 학습한 global_safe 대비 continuous_fiqa의 TPIR 또는 TAR 차이다.
-목표 FPIR/FMR와 realized 값은 다를 수 있다. target_met_on_test/both_target_met를 반올림 전 수치로 확인한다.
+세 방법은 같은 점수·fit/safety·시험 cohort에서 비교한다. `global_safe`는 전역 경험적 임계값,
+`continuous_const`는 절편만 있는 평활 분위수 회귀와 safety 잔차 오프셋,
+`continuous_fiqa`는 같은 추정기에 CR-FIQA를 공변량으로 넣은 방법이다. Pair 결과에는 기존 `fiqa_5bin`도 남는다.
+`compression_change_pp`는 같은 `global_safe`에서 압축 TPIR과 Origin TPIR의 차이다.
+`estimator_change_pp`는 `const − global`, `quality_change_pp`는 `fiqa − const`, `calibration_change_pp`는
+`fiqa − global`의 변화량이다. CSV에서 TPIR/TAR와 FPIR/FMR는 0–1 비율, `_pp`는 퍼센트포인트다.
+04의 새 운영 비교표는 비율을 %로 표시하고 SurvFace의 괄호 안에 성공·오수락 건수를 보여준다.
+`fiqa − const`는 이 고정 조건에서 화질 항을 추가한 효과다. 다른 FR 학습 조건에 대한 인과 추론은 별도 검증을 요구한다.
+`paired.csv`는 각 비교의 TPIR과 실제 FPIR 차이, paired 구간과 `both_target_met`을 기록한다.
+구형 SurvFace 결과에서는 `continuous_minus_global_*` 열과 2자 비교를 사용한다. Pair의 `method_minus_const`는 `fiqa − const`다.
+목표 FPIR/FMR와 realized 값은 다를 수 있다. `target_met_on_test`와 `both_target_met`를 반올림 전 수치로 확인한다.
 목표 초과 조건도 표에서 제외하지 않으며 FPIR 상승을 TPIR 개선과 함께 해석한다.
 Origin cosine, PCA cosine, PQ negative_squared_l2_adc는 별도 점수 공간에서 각각 보정한다.
 2026-11-06부터 Global threshold 및 Continuous의 held-out safety offset에 사용하는
@@ -138,12 +173,18 @@ Origin cosine, PCA cosine, PQ negative_squared_l2_adc는 별도 점수 공간에
 score >= threshold 규칙에서 동점은 함께 처리하고, calibration 오인식률 상한을
 넘지 않는 가장 허용적인 경계를 사용한다. Continuous는 기존대로 offset을 0 이상으로
 제한하고 실제 덧셈 후 판정도 확인한다. 이 변경은 test FPIR/FMR 보장을 뜻하지 않는다.
-이전 threshold로 계산한 완료 결과는 보존한다. 새 방법 비교는 동일 partition과 조건에서
-Global과 Continuous를 함께 다시 보정·평가하고 새 UID에 저장한다. 이전 점수와 새 임계값의
-결과를 같은 조건으로 섞어 보고하지 않는다.
+새 방법 비교는 동일 partition과 조건에서 세 방법을 적합·평가한 새 UID의 결과를 사용한다.
 paired TPIR 구간은 genuine 인물 단위 bootstrap이며 gallery/threshold 고정 조건부 구간이다.
 FPIR/FMR Wilson 구간은 probe/pair 수준의 설명용 구간으로 반복 인물 의존성을 완전히 반영하지 않는다.
+`ci_degenerate_zero_success=True`이면 관측 성공이 0건이어서 genuine 인물 bootstrap이 `[0, 0]`이다.
+모집단 성능은 이 구간으로 확정할 수 없다.
 작은 tail 표본 또는 분포 이동에 대해 수학적 오류율 보장을 주장하지 않는다.
+
+### 상세 CSV가 있을 때의 사후 진단
+
+- **목표 간 판정 역전**은 1%↔5%, 5%↔10%, 10%↔20%에서 엄격한 목표에서만 수락한 미등록 질의와 엄격한 목표에서만 정답 처리한 등록 질의를 센다. 각 목표는 독립 적합된 운영점이므로 수락 집합이 포개져야 하는 단일 점수 ROC로 읽을 수 없다.
+- **사후 동등 오탐(Iso-FP)**은 시험 점수에서 고정 임계값을 뺀 여유값을 사용한다. 미등록은 최고 점수, 등록은 genuine 점수를 사용하고 Top-20을 유지한다. `floor(N_unknown × target)`을 상한으로 동점을 쪼개지 않고 세 방법 모두 달성 가능한 최대 오탐 수를 사용한다. 요청 예산과 공통 실현 건수를 함께 표시한다. 표의 `diagnostic_only=True`, `deployment_threshold=False`는 시험 코호트를 고정한 기술 비교라는 뜻이다.
+- **동일 바이트 중복 제외 민감도**는 고정된 입력 원장의 SHA-256을 역할과 결합한다. 다른 역할에 같은 바이트가 있는 SurvFace 시험 질의와 TinyFace 질의만 제외해 공식 분모의 건수·비율과 함께 표시한다. 같은 역할 안의 반복은 이 진단의 제외 기준에 해당하지 않는다. 갤러리·codec·임계값은 공식 평가에서 고정한 값을 사용한다. 원장으로 재인코딩·유사 이미지나 신원 중복을 판단할 수 없다.
 
 ## 보존과 요약
 
@@ -157,6 +198,12 @@ genuine rank·score·거리·distractor 조건, LFW/RFW의 pair score·threshold
 rank가 비어 있으면 Top-20 밖이거나 genuine이 없다는 뜻이며 전체 gallery 순위를 저장한 것이 아니다.
 LFW/RFW 상세는 group/fold별 decisions.csv로 나눈다. 모든 상세 파일은 완료 manifest와
 작업별 재개 기록의 hash 검증 대상이다. 빈 paired 표는 rank-only 실행에서 정상이다.
+새 상세 CSV의 점수·임계값은 float64 왕복용 17자리 유효숫자로 저장한다. 재판정 시
+`pd.read_csv(..., float_precision="round_trip")`으로 읽는다. 구형 상세에서 수락 여부를 재집계할 때는 저장된 판정을 사용한다.
+`*_models.json`의 `settings` 또는 `calibration_partition`에 실제 safety 비등록/Impostor 분모·오수락 수·
+실현 FPIR/FMR·목표 충족 여부와 판정 해시를 남긴다. 해시는 문자열 `sample_id` 사전순으로 정렬한 판정 벡터의
+0/1 바이트를 SHA-256으로 계산한 값이다. 최종 전역/구간 임계값과 연속 모델의 `safety_offset`도 모델에 함께 남는다.
+`KEEP_RAW_RESULTS=False`에서도 이 적합 기록을 읽을 수 있으며, 04의 세 사후 진단에는 상세 CSV가 필요하다.
 입력 population hash는 추출 호출당 한 번 계산하고 각 배치의 진행 기록에서 재사용한다.
 완료본을 읽을 때도 population.csv 내용의 hash와 manifest의 population_hash를 대조한다.
 중단 재개는 배치별 저장 임베딩·raw_norm·quality와 이미지 hash ledger의 검증 기록을
@@ -187,7 +234,10 @@ CR-FIQA 품질 점수는 이미지 순서·변환·품질 checkpoint·코드가 
 보존한다. 삭제하면 다음 입력 추출에서 품질 추론이 다시 필요하다. 중단된 품질 결과를 완료 cache로
 게시하지 않는다. RFW tar 입력은 archive 순서로 읽으며 임의의 역방향 접근은 새 스트림으로 재개한다.
 데이터 크기와 GPU속도를 먼저 확인한다. checkpoint·seed 전체 행렬은 자동 실행하지 않는다.
-모듈 변경 후에는 커널을 재시작하고 입력·codec·점수·보정을 새 UID에서 생성한다.
+이 인벤토리와 새 보정 코드로 실행할 때는 02에서 새 입력 인덱스를 만들고 03에서 새 보고서 UID를 생성한다.
+이번 변경의 `conditional.py`는 입력·품질 캐시의 소스 지문에 포함되므로 기존 코드의 캐시와 다른 경로를 사용한다.
+새 코드로 생성한 캐시는 모델·데이터·변환·품질 설정의 지문이 같고 검증을 통과할 때 재사용한다.
+기존 보고서를 04의 새 표로 열 때는 02/03 재실행이 필요 없다. Stage 2의 새 실행에는 새 코드와 호환되는 완료 baseline을 사용한다.
 
 02의 PERSIST_ORIGIN_TO_DB=True는 검증된 입력cache를 별도 embedding_1024 테이블로 저장한다.
 기존 images와pgvector 초기화가 필요하며 512D테이블을 변경하지 않는다. 기본 평가는 파일/Faiss 경로다.
@@ -202,7 +252,14 @@ SCFace·TinyFace는 02와 03 첫 셀의 `CONFIG_PATH`를 `configs/experiments/fa
 
 2026-11-15부터 SurvFace `continuous_margin`은 기본 모델 생성/논문 baseline 비교에서 제외했다. 기존 진단 모듈은 명시적인 대조 연구용으로만 남기며 새 baseline의 필수 단계로 실행하지 않는다. 저자 답변과 FaceX-Zoo의 기본 ArcFace 수식에 없는 변경을 기본 조건에 추가하지 않는다.
 
-04의 순위 표는 Origin 대비 압축 후 Rank-1 변화(%p)를 보여준다. SurvFace의 Origin test ROC 표는 시험 집합에서 측정한 기술 통계이며, 배포용 임계값은 별도 보정 인물에서 결정한다. `compression_change_pp`는 각 점수 공간에서 다시 보정한 Global-safe의 Origin 대비 TPIR@20 변화다. `calibration_change_pp`는 같은 모델·압축 조건에서 Continuous-FIQA와 Global-safe의 TPIR@20 차이다. 두 방법의 실제 FPIR 및 `both_target_met`를 함께 읽는다. 이전 보고서는 당시 저장한 열만 표시한다.
+04는 `REPORT_DIR`의 완료·양의 완료 작업 수·필수 파일 등재와 SHA-256·지표 행을 검증한다.
+기본 결과부터 표시하고 특수 WD 비교는 `REFERENCE_REPORT_DIR`을 명시했을 때 시작한다.
+SurvFace Origin 시험 ROC는 시험에서 측정한 기술 통계다. 현재의 `origin_test_roc` 행과 구형
+`global_safe` 행의 `origin_test_roc_*` 진단 열을 모두 읽는다. 구형 전체 FR 학습 보고서에 섞인
+보정 적합값은 04의 보정 표에서 제외한다. 원본 보고서에는 당시 값이 보존된다.
+`compression_change_pp`는 각 점수 공간에서 다시 보정한 Global-safe의 Origin 대비 TPIR@20 변화다.
+`calibration_change_pp`는 동일 조건에서 Continuous-FIQA와 Global-safe의 TPIR@20 차이다.
+두 방법의 실제 FPIR 및 `both_target_met`를 함께 읽는다.
 # FaceX 선택 모델 목록 연결 (`local_protocol_baseline` vs `paper_baseline`)
 
 FaceX 03에서 필요한 dataset·recipe·head·seed만 선택하고 04에서 전체 선택 모델의 완료 export를 검증하면 `MODEL_INVENTORY` JSON 경로를 출력한다. ronbun 02 첫 설정 셀의 `MODEL_INVENTORY`에 그 경로를 넣고, `INVENTORY_PURPOSE`와 `INVENTORY_CONFIG_PATH`를 목적에 맞게 지정한다. `EXECUTE=True`일 때 `research.experiments.facex_inventory.write_inventory_config`가 전체 목록·export 해시·학습 분할·정렬 파일을 검사하고 기존 registry에 등록한다. `EXECUTE=False`에서는 등록·추출하지 않는다. `MODEL_INVENTORY=None`이면 기존 `CONFIG_PATH` 방식을 그대로 사용한다.
@@ -212,11 +269,11 @@ FaceX 03에서 필요한 dataset·recipe·head·seed만 선택하고 04에서 �
 1. **`INVENTORY_PURPOSE="local_protocol_baseline"` (보정 분리 연구 경로)**:
    - SurvFace `4,255명 / 176,205장`(`fr_train_only_4255_from_5319`, `calibration_unseen_in_fr=True`)과 SCFace·TinyFace 정렬 모델(총 12개)을 등록한다.
    - `handoff`는 `<DATASET_ROOT>/protocols/shared_v1/handoff.json`을 유지한다.
-   - 먼저 `INVENTORY_ORIGIN_ONLY=True`(`configs/selected_models_v2_local.yaml`)로 Origin 성능을 확인하고, 이후 `INVENTORY_ORIGIN_ONLY=False`와 새 YAML 경로(`configs/selected_models_v2_local_compression.yaml`)로 PCA/PQ 및 Global-safe vs Continuous-FIQA 보정 실험을 수행한다.
+   - 기본 `INVENTORY_ORIGIN_ONLY=False`로 PCA/PQ와 세 방법의 보정 baseline을 수행한다. `INVENTORY_INCLUDE_PAIR_BENCHMARKS`는 기본 `False`다. `True`로 선택하면 해시가 맞는 역할 파일에서 `calibration_fit`과 `calibration_safety`가 모두 FR에서 제외되었음을 확인한 `resize_only` SurvFace 모델만 LFW·RFW에 전이한다. 정렬 모델은 자기 데이터셋을 평가한다. 자동 YAML은 `_compression_with_pairs.yaml`로 구분한다.
 2. **`INVENTORY_PURPOSE="paper_baseline"` (UCFace 논문 규모 SurvFace 5,319명 Origin 비교 경로)**:
    - SurvFace `5,319명 / 220,888장`(`paper_full_fr_training_v1`, `calibration_unseen_in_fr=False`)과 완료된 SCFace·TinyFace 정렬 모델 8개를 등록한다.
    - `handoff`는 `<DATASET_ROOT>/protocols/paper_baseline_v1/handoff.json`으로 자동 연결되며, `research.protocols.facex_handoff.load_protocol`은 `paper_full_fr_training_v1`에 대해 5,319명/220,888장 수량과 공식 `test_*` 집합과의 완전 분리(disjointness)를 검증한다.
-   - 이 모델들은 보정 인물 1,064명이 FR 학습에 포함되어 있으므로(`calibration_unseen_in_fr=False`), **오직 `INVENTORY_ORIGIN_ONLY=True`(`configs/paper_baseline_v1_origin.yaml`)만 허용**하며 `origin_only=False`(PCA/PQ 및 FR-unseen 보정 실험)로 설정하면 `write_inventory_config`에서 즉시 차단한다.
+   - 보정 인물 1,064명이 FR 학습에 포함되므로 **`INVENTORY_ORIGIN_ONLY=True`로 시험 ROC만 평가**한다. 구형 export와 수동 YAML도 동일하다. 인계 프로토콜이 `calibration_unseen_in_fr=False`이거나 `calibration_fit`·`calibration_safety` 중 학습에 사용한 행이 하나라도 있으면 압축·보정 적합·`calibration_size`를 차단한다.
 
 `diagnostic_control`은 명시적 대조 모델에만 쓰고, 과거 v1 inventory는 `legacy_local_control`을 명시해야 읽을 수 있다. continuous-margin recipe 또는 ArcFace `margin_am != 0`을 일반 baseline으로 등록하려 하면 차단한다. 기존 등록 ModelSpec/YAML과 완료 결과는 변경하지 않는다.
 
@@ -228,12 +285,12 @@ FaceX 03에서 필요한 dataset·recipe·head·seed만 선택하고 04에서 �
 py -3.11 -m research.experiments.facex_inventory --inventory "완료 inventory.json 전체 경로" --baseline configs/experiments/facex_workflow.yaml --registry F:/models/facex/ronbun_registry --output F:/ronbun_results/facex_workflow/configs/selected_models_v2_origin.yaml --purpose local_protocol_baseline
 ```
 
-CLI 역시 Origin만 기본으로 생성한다. Origin 확인 후 별도 압축 설정을 만들 때 `--with-compression`(`local_protocol_baseline` 전용)을 사용한다.
+CLI는 Origin 설정을 기본으로 생성한다. 선택 인벤토리로 본실험 설정을 만들 때는 `--with-compression --include-pair-benchmarks`를 사용하고 별도의 `--output` 파일을 지정한다.
 
 ## SurvFace MagFace 후속 학습의 weight decay 대조
 
 FaceX 03의 `CAMPAIGN="finetune_wd_zero_control"`은 완료된 WD=0 Parent로 SurvFace MagFace 한 개를 학습한다. 기준과 신규 모델은 같은 5,319명과 seed 8972를 쓰며, 후속 학습의 Adam weight decay가 각각 0.0001과 0.0이다. 계획 확인은 `EXECUTE=False`, 학습 시작은 `EXECUTE=True`로 실행한다.
 
-학습 완료 후 FaceX 04에서 같은 캠페인을 export한다. 이어서 ronbun 02와 03을 순서대로 실행한다. 02가 생성하는 `configs/finetune_wd_zero_v1_origin.yaml`을 03이 같은 출력 루트에서 읽는다. 04의 `REPORT_DIR`에는 03이 출력한 신규 경로를 지정하고 `REFERENCE_REPORT_DIR`에는 완료된 기준 보고서를 둔다. 다른 실험의 단일 보고서를 열 때는 `REFERENCE_REPORT_DIR=None`을 사용한다.
+학습 완료 후 FaceX 04에서 같은 캠페인을 export한다. ronbun 02에서 해당 인벤토리, `INVENTORY_PURPOSE="diagnostic_control"`, `INVENTORY_ORIGIN_ONLY=True`를 지정한다. 03은 02가 출력한 YAML과 같은 출력 루트를 사용한다. 04의 `REPORT_DIR`에는 03의 결과 경로, `REFERENCE_REPORT_DIR`에는 완료된 대조 기준을 지정한다.
 
 대조표를 표시하기 전에 04는 양쪽 보고서에 고정된 모델 목록의 선택 행·원본 체크포인트 출처·export 가중치·모델 UID를 대조한다. 입력 manifest의 완료 상태·모델·population·변환을 확인하고 각 `image_hashes.jsonl` 파일의 SHA-256을 읽어 동일한 이미지와 순서인지 검증한다. 이 검사는 추출 시점의 기록을 사용하므로 원본 사진을 다시 디코딩할 필요가 없다. 표에서 읽을 값은 목표 FPIR 20%, 10%, 5%, 1%의 비압축 Test ROC TPIR@20과 기준 대비 변화량(%p)이다.

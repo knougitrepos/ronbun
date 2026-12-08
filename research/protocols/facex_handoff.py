@@ -1,4 +1,7 @@
 """Validate FaceX-Zoo's explicit, immutable identity-role handoff."""
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -8,6 +11,61 @@ from research.runtime.hashing import sha256_file
 
 TRAINING_DATASETS = ("survface", "tinyface", "scface")
 EVALUATION_DATASETS = (*TRAINING_DATASETS, "lfw", "rfw")
+CALIBRATION_ROLES = ("calibration_fit", "calibration_safety")
+
+
+def calibration_is_fr_seen(record=None, population=None):
+    """Read exposure from the bound protocol and its actual calibration rows."""
+    if record and (record.get("calibration_unseen_in_fr") is False
+                   or record.get("policy") == "paper_full_fr_training_v1"):
+        return True
+    return (population is not None and "fr_train" in population
+            and bool((population.role.isin(CALIBRATION_ROLES) & population.fr_train.eq(1)).any()))
+
+
+def audit_role_image_hashes(population):
+    """Count exact content overlaps without changing the frozen role rows."""
+    first = {}
+    duplicates = defaultdict(Counter)
+    population = population[["image_path", "role", "fr_train"]]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        # Bound queued reads even for the full SurvFace role file.
+        for start in range(0, len(population), 4096):
+            batch = population.iloc[start:start + 4096]
+            hashes = pool.map(sha256_file, batch.image_path)
+            for row, digest in zip(batch.itertuples(index=False), hashes, strict=True):
+                entry = (row.role, row.fr_train == 1)
+                if digest in first:
+                    if digest not in duplicates:
+                        duplicates[digest][first[digest]] += 1
+                    duplicates[digest][entry] += 1
+                else:
+                    first[digest] = entry
+
+    counts = defaultdict(lambda: [0, 0, 0])
+    cross_role = 0
+    for entries in duplicates.values():
+        roles = Counter()
+        for (role, _), count in entries.items():
+            roles[role] += count
+        cross_role += len(roles) > 1
+        for left, right in combinations(sorted(roles), 2):
+            totals = counts[("role", left, right)]
+            totals[0] += 1
+            totals[1] += roles[left]
+            totals[2] += roles[right]
+        training = sum(count for (_, is_fr), count in entries.items() if is_fr)
+        if training:
+            for (role, is_fr), count in entries.items():
+                if not is_fr and (role.startswith("test_") or role in CALIBRATION_ROLES):
+                    totals = counts[("fr_train", "fr_train", role)]
+                    totals[0] += 1
+                    totals[1] += training
+                    totals[2] += count
+    return dict(images=len(population), duplicate_hashes=len(duplicates), cross_role_hashes=cross_role,
+                boundaries=[dict(kind=kind, left=left, right=right, shared_sha256=totals[0],
+                                 left_images=totals[1], right_images=totals[2])
+                            for (kind, left, right), totals in sorted(counts.items())])
 
 
 def load_protocol(path, expected_sha256=None):
@@ -40,9 +98,8 @@ def load_protocol(path, expected_sha256=None):
             raise ValueError("Invalid SurvFace paper_full_fr_training_v1 protocol contract")
         if not frame.loc[~frame.role.str.startswith("test_"), "fr_train"].eq(1).all() or not test_rows["fr_train"].eq(0).all():
             raise ValueError("SurvFace paper_full_fr_training_v1 requires all non-test training rows to have fr_train=1")
-        held = test_rows
-    else:
-        held = frame.loc[frame.role.isin(["calibration_fit", "calibration_safety"]) | frame.role.str.startswith("test_")]
+    held = test_rows if calibration_is_fr_seen(record, frame) else frame.loc[
+        frame.role.isin(CALIBRATION_ROLES) | frame.role.str.startswith("test_")]
     if set(fr.identity_id) & (set(held.identity_id) - {""}):
         raise ValueError("FR training/calibration/test identity overlap")
     # Canonical train:/test: namespaces alone cannot establish native-ID

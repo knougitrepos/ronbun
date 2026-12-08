@@ -8,7 +8,10 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from research.embeddings.facex_zoo import _read_validated_export, register_facex_export
-from research.experiments.facex_workflow import _config, _models
+from research.experiments.facex_workflow import (
+    _config, _models, evaluation_datasets, inventory_pair_transfer_eligible, validate_model_scope,
+)
+from research.protocols.facex_handoff import calibration_is_fr_seen
 from research.runtime.hashing import sha256_file
 from research.runtime.storage import artifact_lock
 
@@ -37,13 +40,18 @@ def completed_inventory_rows(inventory):
 
 
 def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, purpose="local_protocol_baseline",
-                           origin_only=True):
+                           origin_only=True, include_pair_benchmarks=False):
     if type(origin_only) is not bool:
         raise ValueError("origin_only must be a boolean")
+    if type(include_pair_benchmarks) is not bool:
+        raise ValueError("include_pair_benchmarks must be a boolean")
+    if include_pair_benchmarks and (purpose != "local_protocol_baseline" or origin_only):
+        raise ValueError("Pair benchmarks require purpose='local_protocol_baseline' and origin_only=False")
     inventory_path = Path(inventory_path).resolve()
     inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
     if inventory.get("schema") == "facex-clean-inventory-v1":
-        return _write_clean_inventory(inventory_path, inventory, baseline_yaml, registry, output, purpose, origin_only)
+        return _write_clean_inventory(inventory_path, inventory, baseline_yaml, registry, output,
+                                      purpose, origin_only, include_pair_benchmarks)
     rows = completed_inventory_rows(inventory)
     if purpose not in ("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"):
         raise ValueError("This importer cannot certify exact UCFace reproduction")
@@ -67,6 +75,7 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
                 or scope.get("origin_comparison_required") is not True):
             raise ValueError("Inventory purpose/claim differs; UCFace reproduction is not certified")
     datasets = []
+    pair_candidates = {} if include_pair_benchmarks else None
     paper_survface = False
     # Validate every entry before registering any model.
     for row in rows:
@@ -241,8 +250,10 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             if (len(declared) != 2 or declared[0] != source.get("dataset", {}).get("num_classes")
                     or declared[1] != meta.get("protocol_record", {}).get("images")):
                 raise ValueError("Inventory training population differs from the checkpoint")
-        if ds == "survface" and meta.get("protocol_record", {}).get("policy") == "paper_full_fr_training_v1":
+        if ds == "survface" and calibration_is_fr_seen(meta.get("protocol_record")):
             paper_survface = True
+        if pair_candidates is not None and ds == "survface":
+            pair_candidates[row["run_id"]] = meta
         if meta.get("input_geometry"):
             geometry = meta["input_geometry"]
             local = (path.parent / geometry["file"]).resolve()
@@ -252,10 +263,11 @@ def write_inventory_config(inventory_path, baseline_yaml, registry, output, *, p
             datasets.append(ds)
     if paper_survface and not origin_only:
         raise ValueError("Full-FR SurvFace has calibration_unseen_in_fr=False; require origin_only=True")
-    return _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output, origin_only)
+    return _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output,
+                           origin_only, pair_candidates=pair_candidates)
 
 
-def _write_clean_inventory(path, inventory, baseline_yaml, registry, output, purpose, origin_only):
+def _write_clean_inventory(path, inventory, baseline_yaml, registry, output, purpose, origin_only, include_pair_benchmarks):
     protocol_scope = inventory["protocol_scope"]
     paper = protocol_scope == "paper_table1"
     if (protocol_scope not in {"paper_table1", "calibration_study"}
@@ -276,6 +288,7 @@ def _write_clean_inventory(path, inventory, baseline_yaml, registry, output, pur
             or len({row["parent_sha256"] for row in declared}) != 1):
         raise ValueError("Clean inventory does not match the selected report")
     rows, datasets = [], []
+    pair_candidates = {} if include_pair_benchmarks else None
     for row in declared:
         checkpoint, meta, _ = _read_validated_export(row["path"])
         if (meta.get("schema") != "facex-clean-export-v1" or meta.get("protocol_scope") != protocol_scope
@@ -287,16 +300,19 @@ def _write_clean_inventory(path, inventory, baseline_yaml, registry, output, pur
             if geometry.get("file") != "affine.csv" or sha256_file(checkpoint.parent / "affine.csv") != geometry["sha256"]:
                 raise ValueError("Clean export alignment package differs")
         dataset = row["dataset"]
+        if pair_candidates is not None and dataset == "survface":
+            pair_candidates[row["run_id"]] = meta
         if dataset not in datasets:
             datasets.append(dataset)
         rows.append({**row, "export": str(checkpoint), "training_dataset": dataset, "evaluation_datasets": [dataset]})
     scope = dict(purpose=purpose, protocol_scope=protocol_scope, exact_ucface_reproduction=False,
                  origin_comparison_required=True, matrix_status=report["matrix_status"])
     return _publish_config(path, rows, datasets, paper and "survface" in datasets,
-                           scope, baseline_yaml, registry, output, origin_only)
+                           scope, baseline_yaml, registry, output, origin_only, pair_candidates=pair_candidates)
 
 
-def _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output, origin_only):
+def _publish_config(inventory_path, rows, datasets, paper_survface, scope, baseline_yaml, registry, output, origin_only,
+                    *, pair_candidates=None):
     cfg = copy.deepcopy(_config(baseline_yaml))
     models = {}
     if paper_survface:
@@ -305,10 +321,6 @@ def _publish_config(inventory_path, rows, datasets, paper_survface, scope, basel
             candidate_handoff = Path("F:/face_datasets/protocols/paper_baseline_v1/handoff.json")
         if candidate_handoff.is_file():
             cfg["handoff"] = str(candidate_handoff)
-    for row in rows:
-        spec = register_facex_export(row["export"], registry)
-        models[row["run_id"]] = dict(spec=str(Path(spec).resolve()), training_dataset=row["training_dataset"],
-                                    evaluation_datasets=row["evaluation_datasets"])
     cfg.update(models=models, datasets=datasets,
                study={"stage": "baseline"},
                model_scope=copy.deepcopy(scope),
@@ -318,9 +330,28 @@ def _publish_config(inventory_path, rows, datasets, paper_survface, scope, basel
     if origin_only:
         cfg["compression"] = {ds: [{"family": "origin"}] for ds in datasets}
     cfg["model_scope"]["evaluation_phase"] = "origin_reference" if origin_only else "compression_and_calibration"
-    # Same dataset/protocol checks as 02, before publishing a usable config.
     from research.protocols.facex_handoff import load_handoff
-    _models(cfg, load_handoff(cfg["handoff"]))
+    handoff = load_handoff(cfg["handoff"])
+    if pair_candidates is not None:
+        pairs = ("lfw", "rfw")
+        bound = handoff.get("survface", (None, None))
+        transfer_runs = {run for run, meta in pair_candidates.items() if inventory_pair_transfer_eligible(meta, *bound)}
+        if not transfer_runs or not set(pairs) <= cfg.get("pairs", {}).keys():
+            raise ValueError("Pair benchmarks require at least one FR-unseen resize_only SurvFace model and both pair protocols")
+        cfg["datasets"] = [*datasets, *pairs]
+        cfg["model_scope"].update(include_pair_benchmarks=True, calibration_unseen_in_fr=True)
+        rows = [{**row, "evaluation_datasets": ["survface", *pairs]} if row["run_id"] in transfer_runs else row
+                for row in rows]
+    for row in rows:
+        dataset = row["training_dataset"]
+        if dataset in handoff:
+            validate_model_scope(cfg, dataset, evaluation_datasets(row), *handoff[dataset])
+    for row in rows:
+        spec = register_facex_export(row["export"], registry)
+        models[row["run_id"]] = dict(spec=str(Path(spec).resolve()), training_dataset=row["training_dataset"],
+                                    evaluation_datasets=row["evaluation_datasets"])
+    # Same dataset/protocol checks as 02, before publishing a usable config.
+    _models(cfg, handoff)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     content = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
@@ -345,9 +376,11 @@ def main():
     parser.add_argument("--purpose", choices=("local_protocol_baseline", "paper_baseline", "diagnostic_control", "legacy_local_control"),
                         default="local_protocol_baseline")
     parser.add_argument("--with-compression", action="store_true", help="Keep baseline YAML compression profiles after reviewing Origin results")
+    parser.add_argument("--include-pair-benchmarks", action="store_true",
+                        help="Add LFW/RFW for eligible SurvFace models with --with-compression")
     args = parser.parse_args()
     print(write_inventory_config(args.inventory, args.baseline, args.registry, args.output, purpose=args.purpose,
-                                 origin_only=not args.with_compression))
+                                 origin_only=not args.with_compression, include_pair_benchmarks=args.include_pair_benchmarks))
 
 
 if __name__ == "__main__":

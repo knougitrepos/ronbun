@@ -74,17 +74,33 @@ def test_survface_frozen_roles_and_paired_realized_rates():
     codecs = {"origin_32": ("origin", None, dict(payload_bytes=128))}
     config = dict(target_rates=[.1], bootstrap_resamples=100)
     metrics, paired, models = evaluate_survface(pop, vectors, quality, codecs, config)
-    assert set(metrics.method) == {"global_safe", "continuous_fiqa"}
+    assert set(metrics.method) == {"global_safe", "continuous_const", "continuous_fiqa"}
     assert metrics.non_mated_count.eq(60).all()
     assert metrics.mated_count.eq(20).all()
     assert (metrics.rank_failure_count + metrics.threshold_failure_count + metrics.true_positive_count).eq(20).all()
-    assert len(paired) == 1
-    assert len(models["models"]) == 2
+    assert set(paired.comparison) == {"fiqa_minus_global", "fiqa_minus_const", "const_minus_global"}
+    assert len(models["models"]) == 3
     assert metrics.origin_test_roc_fpir.le(.1).all()
     assert metrics.origin_test_roc_tpir_at_20.eq(1).all()
     assert metrics.unknown_cosine_ge_095_count.eq(0).all()
     assert models["models"][1]["model"]["settings"]["fit_non_mated_count"] == 60
     assert models["models"][1]["model"]["settings"]["safety_non_mated_count"] == 60
+    methods = metrics.set_index("method")
+    for row in paired.itertuples():
+        ref, cand = methods.loc[row.reference_method], methods.loc[row.candidate_method]
+        assert row.delta_tpir == cand.tpir - ref.tpir
+        assert row.delta_fpir == cand.realized_fpir - ref.realized_fpir
+        assert row.both_target_met == (cand.target_met_on_test and ref.target_met_on_test)
+        assert row.delta_tpir_cluster95_low <= row.delta_tpir_cluster95_high
+
+
+def test_survface_zero_success_flag_marks_degenerate_identity_interval():
+    pop, vectors, quality = surv_fixture()
+    vectors[pop.role.eq("test_registered_probe")] *= -1
+    metrics, _, _ = evaluate_survface(pop, vectors, quality, {"origin_32": ("origin", None, {})},
+                                     dict(target_rates=[.1], bootstrap_resamples=100))
+    assert metrics.true_positive_count.eq(0).all() and metrics.ci_degenerate_zero_success.all()
+    assert metrics.tpir_cluster95_low.eq(0).all() and metrics.tpir_cluster95_high.eq(0).all()
 
 
 def test_clean_paper_scope_emits_only_origin_roc_without_calibration_rows():
@@ -196,7 +212,7 @@ def test_producer_consumer_shared_roles_and_tamper_detection(tmp_path):
         load_protocol(profile["protocol_record"])
 
 
-def test_rfw_group_fold_continuous_evaluation_with_named_origin():
+def test_rfw_group_fold_continuous_evaluation_with_named_origin(tmp_path):
     from research.experiments.facex_workflow import evaluate_pairs
     rng = np.random.default_rng(12)
     rows, pairs = [], []
@@ -216,11 +232,14 @@ def test_rfw_group_fold_continuous_evaluation_with_named_origin():
     # One actual Origin key; second condition exercises the compressed-vs-Origin lookup.
     codecs["copy"] = codecs.pop("origin_copy")
     metrics, paired, models = evaluate_pairs(pop, vectors, rng.normal(size=len(pop)), pd.DataFrame(pairs), codecs,
-        dict(target_rates=[.1], fold_ids=[1], partition_seed=8972, bootstrap_resamples=100))
-    assert set(metrics.method) >= {"global_safe", "continuous_fiqa"}
+        dict(target_rates=[.1], fold_ids=[1], partition_seed=8972, bootstrap_resamples=100), details=tmp_path)
+    assert set(metrics.method) == {"global_safe", "fiqa_5bin", "continuous_const", "continuous_fiqa"}
     assert metrics.group.eq("African").all()
     assert not paired.empty
     assert models["partitions"][0]["test_pairs"] == 400
+    decisions = pd.read_csv(tmp_path / "African_fold_01_decisions.csv", float_precision="round_trip")
+    assert set(decisions.method) == set(metrics.method)
+    assert decisions.accepted.eq(decisions.pair_score.ge(decisions.applied_threshold)).all()
 
 
 def test_complete_publication_reuse_and_raw_retention(tmp_path, monkeypatch):
@@ -260,11 +279,23 @@ def test_complete_publication_reuse_and_raw_retention(tmp_path, monkeypatch):
     report = Path(first["report_dir"])
     assert workflow.read_results(report)["manifest"]["completed_jobs"] == 1
     assert not (report / "details").exists()
+    models_json = json.loads((report / "model_survface_models.json").read_text())
+    assert len(models_json["models"]) == 3
+    for row in models_json["models"]:
+        fitted = row["model"]
+        audit = fitted.get("settings", fitted.get("calibration_partition"))
+        assert audit["safety_non_mated_count"] == 60 and audit["safety_target_met"]
+        assert len(audit["safety_decision_sha256"]) == 64
     assert source.exists()
     before = sha256_file(report / "run_manifest.json")
     assert workflow.run_workflow(path, output_root=root, keep_raw_results=False)["reused"]
     second = workflow.run_workflow(path, output_root=root, keep_raw_results=True)
-    assert list((Path(second["report_dir"]) / "details").rglob("*.csv"))
+    files = list((Path(second["report_dir"]) / "details").rglob("*.csv"))
+    assert len(files) == 3
+    for csv in files:
+        rows = pd.read_csv(csv, float_precision="round_trip")
+        assert rows.accepted.equals(rows.score >= rows.applied_threshold)
+        assert rows.genuine_accepted.equals(rows.true_identity_score >= rows.applied_threshold)
     assert sha256_file(report / "run_manifest.json") == before
     assert not list(root.rglob("RUNNING.lock"))
     summary = json.loads((report / "chatgpt_summary.json").read_text())

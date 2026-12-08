@@ -34,13 +34,14 @@ def test_joint_curve_uses_fit_only_and_counts_both_pool_sizes():
     frame.loc[roles == "safety", ["score", "fiqa_score"]] = np.nan
     second = fit_safety_learning_curve(frame, roles, **options)
     pd.testing.assert_frame_equal(first, second)
-    assert len(first) == 2*2*2*2
-    assert set(first.method) == {"global_safe", "continuous_fiqa"}
+    assert len(first) == 2*2*2*3
+    assert set(first.method) == {"global_safe", "continuous_const", "continuous_fiqa"}
     assert first.status.eq("completed").all()
     assert not first.final_safety_used.any() and not first.final_test_used.any()
     assert first.fit_samples.nunique() == first.safety_samples.nunique() == 2
     # Each fit/safety condition shares the same validation denominator within a fold.
     assert first.groupby("fold").validation_samples.nunique().eq(1).all()
+    assert first.groupby(["fold", "fit_fraction", "safety_fraction"]).assignment_sha256.nunique().eq(1).all()
 
 
 def test_pair_inner_roles_use_both_identities(monkeypatch):
@@ -83,6 +84,7 @@ def test_survface_diagnostic_is_invariant_to_final_test_and_safety():
     after = study.diagnostics(pop, vectors, q, codecs, "survface", config)
     pd.testing.assert_frame_equal(before, after)
     assert before.status.eq("insufficient_rows").all()  # do not suppress small-tail conditions
+    assert set(before.method) == {"global_safe", "continuous_const", "continuous_fiqa"}
 
 
 def test_baseline_then_frozen_study_publication_and_lineage(tmp_path, monkeypatch):
@@ -207,5 +209,5 @@ def test_empty_diagnostic_pool_reports_every_insufficient_condition():
     frame = calibration_fixture().iloc[:0]
     result = fit_safety_learning_curve(frame, [], target=.1, score_space="cosine", folds=2,
                                       fit_fractions=[.5, 1.], safety_fractions=[1.])
-    assert len(result) == 8 and result.status.eq("insufficient_rows").all()
+    assert len(result) == 12 and result.status.eq("insufficient_rows").all()
     assert result.fit_samples.eq(0).all()

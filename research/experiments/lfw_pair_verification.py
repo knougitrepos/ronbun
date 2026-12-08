@@ -18,7 +18,7 @@ from threadpoolctl import threadpool_limits
 from research.compression import PQCompressor
 from research.datasets.lfw_pairs import (load_pairs, calibration_partition, outer_fold_development,
     PROTOCOL_UID, OUTER_FOLD_PROTOCOL_UID, PAIRS_SHA256, PAIRS_URL)
-from research.evaluation.lfw_verification import pair_scores, evaluate_fold
+from research.evaluation.lfw_verification import METHODS, pair_scores, evaluate_fold
 from research.experiments.model_bindings import model_bindings
 from research.experiments.lfw_blufr_calibration import _quality
 from research.experiments.lfw_resize_inputs import load_resize_source
@@ -156,11 +156,11 @@ def prepare_model(project, plan, model, resource_check, *, fold=None):
 
 def validate_job(tables, *, settings, profiles, test_count):
     rows = tables["operating"]
-    if len(rows) != len(profiles)*3*len(settings.target_fpirs):
+    if len(rows) != len(profiles) * len(METHODS) * len(settings.target_fpirs):
         raise ValueError("incomplete pair method/profile/target matrix")
     if rows.duplicated(["compression_profile", "method", "target_fmr"]).any():
         raise ValueError("duplicate operating point")
-    expected = {(p, m, t) for p in profiles for m in ("global_safe", "fiqa_5bin", "continuous_fiqa") for t in settings.target_fpirs}
+    expected = {(p, m, t) for p in profiles for m in METHODS for t in settings.target_fpirs}
     if set(rows[["compression_profile", "method", "target_fmr"]].itertuples(index=False, name=None)) != expected:
         raise ValueError("incomplete operating-point matrix")
     if (not rows.test_pairs.eq(test_count).all()

@@ -147,7 +147,17 @@ def test_counts_and_paired_contrasts(evaluated):
         assert row.true_accepts == (d.accepted & d.is_genuine).sum()
         assert row.target_met_on_test == (row.realized_fmr <= row.target_fmr)
     assert not any("fpir" in c or "tpir" in c or "rank" in c for c in tables["operating"])
-    assert not tables["paired"].empty
+    pairs = tables["paired"].query("comparison == 'method_minus_const'")
+    assert len(pairs) == len(tables["operating"].compression_profile.unique())
+    assert pairs.reference_method.eq("continuous_const").all() and pairs.method.eq("continuous_fiqa").all()
+    models = tables["models"].set_index(["compression_profile", "method"])
+    for _, group in models.groupby(level=0):
+        payloads = [json.loads(value) for value in group.model_json]
+        audits = [p.get("settings", p.get("calibration_partition")) for p in payloads]
+        assert len({a["assignment_sha256"] for a in audits}) == 1
+        assert all(a["safety_non_mated_count"] == tables["inventory"].safety_impostor.iloc[0] for a in audits)
+        assert all(a["safety_realized_fmr"] == a["safety_false_accepts"] / a["safety_non_mated_count"] for a in audits)
+        assert all(len(a["safety_decision_sha256"]) == 64 for a in audits)
 
 
 def test_test_scores_and_quality_do_not_change_fitted_models(pairs, inputs, evaluated):
@@ -162,6 +172,16 @@ def test_test_scores_and_quality_do_not_change_fitted_models(pairs, inputs, eval
     assert changed["models"].model_json.tolist() == tables["models"].model_json.tolist()
     np.testing.assert_array_equal(changed["accuracy_cv"].threshold, tables["accuracy_cv"].threshold)
     assert not np.array_equal(changed["operating"].false_accepts, tables["operating"].false_accepts)
+
+
+def test_zero_tar_is_flagged_when_no_genuine_pair_is_accepted(pairs, inputs, evaluated):
+    scored, quality = inputs
+    origin = scored.loc[scored.compression_profile.eq("origin")].copy()
+    origin.loc[origin.fold.eq(1) & origin.is_genuine, "pair_score"] = -100
+    cal, test, _ = calibration_partition(pairs, 1, 8972)
+    rows = evaluate_fold(origin, quality, cal, test, seed=8972, settings=evaluated[1])["operating"]
+    assert rows.true_accepts.eq(0).all() and rows.ci_degenerate_zero_success.all()
+    assert rows.tar_identity_bootstrap95_low.eq(0).all() and rows.tar_identity_bootstrap95_high.eq(0).all()
 
 
 def test_checkpoint_integrity_and_immutability(tmp_path):

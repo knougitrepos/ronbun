@@ -8,7 +8,7 @@ import pandas as pd
 
 import research.experiments.origin_vs_pq_calibration as module
 from research.calibration.conditional import apply_threshold_model
-from research.calibration.continuous import apply_continuous_threshold
+from research.calibration.continuous import CONTINUOUS_METHODS, apply_continuous_threshold
 from research.evaluation.cluster_bootstrap import cluster_rate_draws
 from research.evaluation.metrics import paired_binary_rate_difference_bootstrap_interval
 from test_origin_vs_pq_calibration import inputs, options
@@ -36,7 +36,7 @@ def test_compact_execution_matches_full_frame_canonical_evaluation(tmp_path, mon
                 calibration, conditions[profile].manifest["score_space"], seed, target, settings).items():
             key = profile, method
             fits[key] = model
-            evaluations[key] = (apply_continuous_threshold(test, model) if method == "continuous_fiqa"
+            evaluations[key] = (apply_continuous_threshold(test, model) if method in CONTINUOUS_METHODS
                                 else apply_threshold_model(test, model))
 
     live_evaluations = []
@@ -110,4 +110,4 @@ def test_prevalidated_join_is_reused_without_repeating_merge(tmp_path, monkeypat
 
     monkeypatch.setattr(module, "_joined_frames", repeated_join)
     result = module.run_origin_pq_split(conditions, fiqa, settings=options(), joined_frames=joined)
-    assert len(result["method_summary"]) == 6
+    assert len(result["method_summary"]) == 8

@@ -77,7 +77,7 @@ def test_origin_adapter_does_not_use_compressed_genuine_score(tmp_path):
 def test_joint_comparison_has_zero_interaction_for_equal_scores(tmp_path):
     conditions, fiqa = inputs(tmp_path)
     result = run_origin_pq_split(conditions, fiqa, settings=options())
-    assert len(result["method_summary"]) == 6
+    assert len(result["method_summary"]) == 8
     assert result["interactions"].interaction.eq(0).all()
     assert result["interactions"].paired_bootstrap95_low.eq(0).all()
     assert result["diagnostic_interactions"].interaction.eq(0).all()
@@ -110,7 +110,7 @@ def test_legacy_pq_calibration_maxima_do_not_require_genuine_scores(tmp_path):
     conditions["pq_512_m128_b8"] = replace(pq, calibration=pq.calibration.drop(
         columns=["true_identity_rank", "true_identity_score"]))
     result = run_origin_pq_split(conditions, fiqa, settings=options())
-    assert len(result["method_summary"]) == 6
+    assert len(result["method_summary"]) == 8
     assert result["interactions"].interaction.eq(0).all()
 
 
@@ -177,8 +177,9 @@ def test_existing_pq_models_reused_only_for_matching_fit_settings(tmp_path):
     cache = VerifiedPQModels(report)
     reuse = cache.load(conditions, fiqa, 8972, options())
     result = run_origin_pq_split(conditions, fiqa, settings=options(), reused_models=reuse)
-    assert result["models"].groupby("compression_profile").fitting_reused.all().to_dict() == {
-        ORIGIN_PROFILE: False, "pq_512_m128_b8": True}
+    reused = result["models"].loc[result["models"].fitting_reused]
+    assert reused.compression_profile.tolist() == ["pq_512_m128_b8"] * 3
+    assert set(reused.method) == {"global_safe", "fiqa_5bin", "continuous_fiqa"}
     for method in ("global_safe", "fiqa_5bin", "continuous_fiqa"):
         a = old["method_summary"].query("method == @method").iloc[0]
         b = result["method_summary"].query("method == @method and compression_profile == 'pq_512_m128_b8'").iloc[0]

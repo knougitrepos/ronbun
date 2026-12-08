@@ -9,10 +9,13 @@ from threadpoolctl import threadpool_limits
 
 from research.calibration.conditional import (
     _validated_rows, deterministic_calibration_partition,
-    apply_threshold_model, explicit_calibration_partition,
+    apply_threshold_model, explicit_calibration_partition, safety_decision_summary,
 )
 from research.calibration.rejection import EMPIRICAL_THRESHOLD_RULE, choose_non_mated_fpir_threshold
 from research.runtime.hashing import canonical_sha256
+
+CONTINUOUS_METHODS = ("continuous_const", "continuous_fiqa")
+FBCC_METHODS = ("global_safe", *CONTINUOUS_METHODS)
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,8 @@ class ContinuousThresholdModel:
         return "continuous-threshold-" + canonical_sha256(self.as_dict())[:24]
 
     def design(self, frame):
+        if not self.features:
+            return np.ones((len(frame), 1))
         values = frame[list(self.features)].to_numpy(dtype=float)
         if not np.isfinite(values).all():
             raise ValueError("continuous features must be finite")
@@ -58,19 +63,26 @@ class ContinuousThresholdModel:
 def _fit_continuous_quantile(fit, *, features, target_fpir, method, score_space,
                              knots, smoothing, ridge, max_iterations, margin_slope_cap):
     """Fit preprocessing and coefficients on explicit non-mated FIT rows only."""
-    values = fit[list(features)].to_numpy(dtype=float)
-    centers = np.median(values, axis=0)
-    scales = np.quantile(values, .75, axis=0) - np.quantile(values, .25, axis=0)
-    scales = np.where(scales > 1e-12, scales, 1.)
-    q = (values[:, 0] - centers[0]) / scales[0]
+    centers = scales = quality_bounds = quality_knots = ()
+    if features:
+        values = fit[list(features)].to_numpy(dtype=float)
+        centers = np.median(values, axis=0)
+        scales = np.quantile(values, .75, axis=0) - np.quantile(values, .25, axis=0)
+        scales = np.where(scales > 1e-12, scales, 1.)
+        q = (values[:, 0] - centers[0]) / scales[0]
+        quality_bounds = (float(q.min()), float(q.max()))
+        quality_knots = tuple(np.quantile(q, knots))
     ycenter = float(np.median(fit.score))
     yscale = max(float(np.std(fit.score)), 1e-6)
     model = ContinuousThresholdModel(
         method, float(target_fpir), score_space, features, tuple(centers), tuple(scales),
-        (float(q.min()), float(q.max())), tuple(np.quantile(q, knots)), (),
-        ycenter, yscale, 0., {},
+        quality_bounds, quality_knots, (), ycenter, yscale, 0., {},
     )
-    x = model.design(fit)
+    design = model.design(fit)
+    # All quality terms vanish when the only covariate is constant. Use the
+    # same contiguous intercept column as the control, including in BLAS.
+    constant_quality = features == ("fiqa_score",) and quality_bounds == (0., 0.)
+    x = np.ascontiguousarray(design[:, :1]) if constant_quality else design
     y = (fit.score.to_numpy(dtype=float) - ycenter) / yscale
     quantile = 1 - target_fpir
     def objective(beta):
@@ -92,12 +104,15 @@ def _fit_continuous_quantile(fit, *, features, target_fpir, method, score_space,
                           options={"maxiter": int(max_iterations), "ftol": 1e-12, "gtol": 1e-8})
     if not result.success or not np.isfinite(result.x).all():
         raise RuntimeError(f"continuous fit did not converge: {result.message}")
-    model = replace(model, coefficients=tuple(float(v) for v in result.x))
+    coefficients = tuple(float(v) for v in result.x) + (0.,) * (design.shape[1] - x.shape[1])
+    model = replace(model, coefficients=coefficients)
     return model, result
 
 
 def _heldout_safety_offset(scores, safety_base, *, target_fpir):
     """One shared offset for the actual whole-cohort floating-point decisions."""
+    scores = np.asarray(scores, dtype=np.float64)
+    safety_base = np.asarray(safety_base, dtype=np.float64)
     residual = scores - safety_base
     offset = max(0., float(choose_non_mated_fpir_threshold(
         residual, np.zeros(len(residual), dtype=bool), target_fpir=target_fpir)))
@@ -123,7 +138,8 @@ def fit_continuous_threshold(
 ):
     """Smooth pinball regression + one-sided held-out residual quantile guard.
 
-    Quality uses two fixed fit-quantile hinge knots; added retrieval features
+    ``continuous_const`` fits the identical objective with only an intercept.
+    Otherwise quality uses two fixed fit-quantile hinge knots; added retrieval features
     enter linearly. Margin slope is constrained to [0, cap < 1] in raw score
     units so s1 - tau(q, s1-s2, d) increases with s1 at fixed q/s2/d.
     This does not guarantee FPIR after calibration-to-test distribution shift.
@@ -132,7 +148,11 @@ def fit_continuous_threshold(
     # Saliency covariates are used only by the separately gated 02 experiment.
     allowed = {"fiqa_score", "adc_margin", "adc_s2", "top1_gallery_pq_distortion",
                "outside_face_attention", "saliency_entropy"}
-    if (not features or features[0] != "fiqa_score" or len(set(features)) != len(features)
+    if method == "continuous_const":
+        if features not in ((), ("fiqa_score",)):
+            raise ValueError("continuous_const uses only an intercept")
+        features = ()
+    elif (not features or features[0] != "fiqa_score" or len(set(features)) != len(features)
             or not set(features) <= allowed):
         raise ValueError("explicit quality-first feature set required")
     if "adc_margin" in features and "adc_s2" in features:
@@ -145,7 +165,7 @@ def fit_continuous_threshold(
     knots = tuple(knot_quantiles)
     if knots != tuple(sorted(set(knots))) or any(not 0 < k < 1 for k in knots):
         raise ValueError("knot quantiles must be unique, increasing and inside (0,1)")
-    rows = _validated_rows(calibration, score_column="score", quality_column="fiqa_score")
+    rows = _validated_rows(calibration, score_column="score", quality_column="fiqa_score" if features else None)
     if not np.isfinite(rows[list(features)].to_numpy(dtype=float)).all():
         raise ValueError("continuous features must be finite")
     partition = (deterministic_calibration_partition(
@@ -159,11 +179,13 @@ def fit_continuous_threshold(
         fit, features=features, target_fpir=target_fpir, method=method, score_space=score_space,
         knots=knots, smoothing=smoothing, ridge=ridge, max_iterations=max_iterations,
         margin_slope_cap=margin_slope_cap)
-    offset = _heldout_safety_offset(safety.score.to_numpy(dtype=float), model.predict(safety),
-                                    target_fpir=target_fpir)
+    scores, base = safety.score.to_numpy(dtype=np.float64), model.predict(safety)
+    offset = _heldout_safety_offset(scores, base, target_fpir=target_fpir)
     return replace(model, safety_offset=offset, settings={
         "partition_seed": partition_seed, "safety_fraction": safety_fraction,
-        "fit_non_mated_count": len(fit), "safety_non_mated_count": len(safety),
+        "fit_non_mated_count": len(fit),
+        **safety_decision_summary(safety.sample_id, scores, base + offset, target_fpir),
+        **({"final_threshold": float(base[0] + offset)} if not features else {}),
         "knot_quantiles": list(knots), "smoothing": smoothing, "ridge": ridge,
         "max_iterations": max_iterations, "optimizer_iterations": int(result.nit),
         "optimizer_success": bool(result.success), "margin_slope_cap": margin_slope_cap,
