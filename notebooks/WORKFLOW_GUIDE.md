@@ -202,6 +202,9 @@ FPIR/FMR Wilson 구간은 probe/pair 수준의 설명용 구간으로 반복 인
 
 ### 상세 CSV가 있을 때의 사후 진단
 
+- **0단계 비교**는 같은 모델·프로파일·목표에서 0-A, 0-B, Global-safe, const, FBCC의 인식률·실제 오탐률·건수를 한 표에 표시한다. 0-A `frozen_origin`은 Origin의 fit 임계값을 Origin 또는 PCA cosine에 그대로 적용한다. PQ ADC는 점수 공간이 달라 `not_applicable`이며, cosine을 그대로 넣거나 `2*cos_thr - 2`로 환산한 값은 진단 열 전용이다. PQ 재구성 벡터가 단위 노름이라는 가정이 성립하지 않으므로 그 식은 정확한 환산이 아니다.
+- 0-B `fit_only`는 해당 프로파일의 fit 임계값만 적용한 **safety 미적용 단일 재보정**이다. Safety 효과를 분리하는 기준으로 사용하고 배포용 임계값으로 선택하지 않는다. LFW/RFW는 그룹·fold별로 임계값을 적용한 뒤 그룹별 건수를 합산한다. 동일 인물이 섞일 수 있는 fold를 독립 반복으로 보지 않으며, 초과 fold 수와 최대 FMR도 확인한다. 새 표는 실측값과 목표 충족을 보여주며 FPIR/FMR 보장을 제공하지 않는다.
+- 04의 `SHOW_UNCALIBRATED_BASELINE=True`로 표시한다. `SAVE_UNCALIBRATED_BASELINE=True`를 지정하면 `<workflow_root>/derived/uncalibrated_baseline/<run_uid>/`에 CSV, 읽기 안내, 해시 기록과 완료 마커를 게시한다. `KEEP_RAW_RESULTS`는 파생 분석의 보존 요청값이다. 이 분석은 집계만 생성하며 샘플별 점수는 원본 완료 run의 `details/`에서 읽는다. 상세를 보존하지 않은 보고서에서는 0단계 표를 생략한다.
 - **목표 간 판정 역전**은 1%↔5%, 5%↔10%, 10%↔20%에서 엄격한 목표에서만 수락한 미등록 질의와 엄격한 목표에서만 정답 처리한 등록 질의를 센다. 각 목표는 독립 적합된 운영점이므로 수락 집합이 포개져야 하는 단일 점수 ROC로 읽을 수 없다.
 - **사후 동등 오탐(Iso-FP)**은 시험 점수에서 고정 임계값을 뺀 여유값을 사용한다. 미등록은 최고 점수, 등록은 genuine 점수를 사용하고 Top-20을 유지한다. `floor(N_unknown × target)`을 상한으로 동점을 쪼개지 않고 세 방법 모두 달성 가능한 최대 오탐 수를 사용한다. 요청 예산과 공통 실현 건수를 함께 표시한다. 표의 `diagnostic_only=True`, `deployment_threshold=False`는 시험 코호트를 고정한 기술 비교라는 뜻이다.
 - **동일 바이트 중복 제외 민감도**는 고정된 입력 원장의 SHA-256을 역할과 결합한다. 다른 역할에 같은 바이트가 있는 SurvFace 시험 질의와 TinyFace 질의만 제외해 공식 분모의 건수·비율과 함께 표시한다. 같은 역할 안의 반복은 이 진단의 제외 기준에 해당하지 않는다. 갤러리·codec·임계값은 공식 평가에서 고정한 값을 사용한다. 원장으로 재인코딩·유사 이미지나 신원 중복을 판단할 수 없다.
