@@ -1,0 +1,9 @@
+# Allow lightweight summaries in optional local mirrors. Live artifacts use F:.
+/*
+!/.gitignore
+!/clean-v3-*/
+/clean-v3-*/*
+!/clean-v3-*/*.csv
+!/clean-v3-*/*.json
+!/clean-v3-*/HOW_TO_READ.md
+!/clean-v3-*/COMPLETED
