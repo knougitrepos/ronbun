@@ -98,6 +98,15 @@ results/rfw_step7/
 !/derived/uncalibrated_baseline/facex-*/uncalibrated_baseline.csv
 !/derived/uncalibrated_baseline/facex-*/HOW_TO_READ.md
 !/derived/uncalibrated_baseline/facex-*/manifest.json
+!/derived/uncalibrated_baseline/facex-*/COMPLETED
+/derived/direction_and_early_epoch_v1/*
+!/derived/direction_and_early_epoch_v1/direction-*/
+/derived/direction_and_early_epoch_v1/direction-*/*
+!/derived/direction_and_early_epoch_v1/direction-*/partA_*.csv
+!/derived/direction_and_early_epoch_v1/direction-*/partB_*.csv
+!/derived/direction_and_early_epoch_v1/direction-*/HOW_TO_READ.md
+!/derived/direction_and_early_epoch_v1/direction-*/manifest.json
+!/derived/direction_and_early_epoch_v1/direction-*/COMPLETED
 # FIQA calibration score tables are reproducible local inputs. Keep only their
 # manifests and the compact Global/FIQA comparison result Git-visible.
 results/calibration/fiqa_scores/**/*.csv
