@@ -20,4 +20,8 @@
 
 ## 보존·완료·재현
 
+`manifest.json`의 `pfld_by_long_side_px`는 B2를 실행한 단계마다 원본 긴 변 구간과 전체(`all`)의 정렬률 및 폴백률을 기록한다. 정렬률은 기하 유효성 기준을 충족한 비율이다. `contract.B3_lowres_degradation_aug`에 학습 전용 열화 증강의 목적과 적용 설정이 있다. 개발 단계의 별도 manifest와 안내는 각각 `development_manifest.json`, `development_HOW_TO_READ.md`로 복사했다.
+
 `manifest.json`의 상태, 지정된 manifest SHA-256을 담은 `COMPLETED`, 모든 게시 파일의 해시를 확인한 뒤 분석한다. 실패 또는 부분 실행의 디렉터리는 완료 번들이 아니다. 바이트의 3분의 1은 대략적인 토큰 추정치이며 모델에 따라 달라진다. `KEEP_RAW_RESULTS=False`는 기존 원본과 가중치에 영향이 없고 이번 파생 평가의 개별 임베딩·점수·임시 입력을 정리한다. 경량 집계와 최종 모델 export는 남는다. 개별 판정이나 새 보정은 해당 export와 원본에서 재계산해야 한다.
+
+학습을 재개한 경우 `manifest.json`의 `contract.development_restarts`와 `contract.full_training_restarts`에서 개발 학습과 본 학습의 기록을 구분한다. 연결된 `recovery-*.json`과 `full-recovery-*.json`에 재개 시각, 마지막으로 저장된 Epoch 및 체크포인트 SHA-256을 기록한다.

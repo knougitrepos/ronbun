@@ -72,7 +72,10 @@ def sealed_inventory():
     require_equal(folder/"full_training_plan.json",contract["full_training_plan_sha256"])
     dev = folder/"development_results"
     require_equal(dev/"manifest.json",(dev/"COMPLETED").read_text().strip())
-    for name,meta in read_json(dev/"manifest.json")["files"].items():
+    dev_manifest = read_json(dev/"manifest.json")
+    for plan in ("development_plan", "promotion_plan"):
+        require_equal(folder/f"{plan}.json",dev_manifest[f"{plan}_sha256"])
+    for name,meta in dev_manifest["files"].items():
         require_equal(dev/name,meta["sha256"])
     decision = read_json(selection)
     expected = {row["arm"]:row for row in [decision["baseline"],*decision["promoted"]]}
@@ -477,6 +480,24 @@ def origin_direction_reference(new):
     return result.drop(columns="_merge")
 
 
+def checked_geometry(summary, expected_images):
+    """Check the original long-side bins and the overall PFLD success/fallback rates."""
+    bins = ("<16", "16–23", "24–31", ">=32")
+    if set(summary) != {"all", *bins} or summary["all"]["images"] != expected_images:
+        raise ValueError("Incomplete PFLD coverage")
+    for key in ("images", "aligned", "fallback"):
+        if sum(summary[b][key] for b in bins) != summary["all"][key]:
+            raise ValueError("Inconsistent PFLD resolution totals")
+    for row in summary.values():
+        n = row["images"]
+        if (n <= 0 or row["aligned"] + row["fallback"] != n
+                or sum(row["reasons"].values()) != n or row["reasons"].get("aligned",0) != row["aligned"]
+                or not np.isclose(row["align_rate"], row["aligned"]/n, rtol=0, atol=1e-15)
+                or not np.isclose(row["fallback_rate"], row["fallback"]/n, rtol=0, atol=1e-15)):
+            raise ValueError("Inconsistent PFLD counts or rates")
+    return summary
+
+
 def run(keep):
     if not torch.cuda.is_available():
         raise RuntimeError("New SurvFace evaluation requires CUDA")
@@ -484,21 +505,45 @@ def run(keep):
     old = verify_completed(OLD_STUDY)
     models,decision = sealed_inventory()
     audit = read_json(TRAINING_ROOT/"development_byte_audit.json")
-    test_receipts = read_json(TRAINING_ROOT/"test_receipts.json")
+    tests_path = TRAINING_ROOT/"test_receipts.json"
+    refreshed = TRAINING_ROOT/"test_receipts_v3.json"
+    if refreshed.is_file():
+        tests_path = refreshed
+    test_receipts = read_json(tests_path)
+    for path,digest in test_receipts.get("checked_sources",{}).items():
+        require_equal(Path(path),digest)
     if any(row["exit_code"]!=0 for row in test_receipts["commands"]):
         raise ValueError("A required test command failed")
     for row in test_receipts["commands"]:
         require_equal(TRAINING_ROOT/row["log"],row["sha256"])
     dev_plan = read_json(TRAINING_ROOT/"development_plan.json")
+    dev = TRAINING_ROOT/"development_results"
+    geometry = {
+        key: checked_geometry(read_json(dev/f"{key}_geometry.json")["summary"], dev_plan[count])
+        for key,count in (("stage1_train","train_images"),("stage1_dev","development_images"))
+    }
+    if any(m["config"][0]=="pfld_5pt_fallback" for m in models):
+        geometry["stage2_train"] = checked_geometry(
+            read_json(TRAINING_ROOT/"geometry/stage2_train_geometry.json")["summary"],176205)
     if (audit["status"]!="passed" or audit["cohort_sha256"]!=dev_plan["cohort"]["cohort_sha256"]
             or any(audit["cross_role_duplicate_bytes"].values())):
         raise ValueError("Development identity and byte audit is missing or mismatched")
+    restarts = {f"{receipt.parent.name}.json":receipt
+                for receipt in sorted(TRAINING_ROOT.glob("recovery-*/resume.json")) if receipt.is_file()}
+    full_restarts = {f"{receipt.parent.name}.json":receipt
+                     for receipt in sorted(TRAINING_ROOT.glob("full-recovery-*/resume.json")) if receipt.is_file()}
     provenance = dict(
         report_run=SOURCE.name,report_manifest_sha256=sha256_file(SOURCE/"run_manifest.json"),
         phase1_run=old["run_uid"],phase1_manifest_sha256=sha256_file(OLD_STUDY/"manifest.json"),
         new_training_inventory_sha256=sha256_file(TRAINING_ROOT/"inventory.json"),
+        development_manifest_sha256=sha256_file(dev/"manifest.json"),
+        B2_pfld_5pt_fallback=dict(criteria=dev_plan["geometry"],statistics="pfld_by_long_side_px"),
+        B3_lowres_degradation_aug=dict(purpose="Domain gap mitigation control",training_only=True,
+                                      ucface_table_i_reproduction=False,settings=dev_plan["degradation"]),
         development_byte_audit_sha256=sha256_file(TRAINING_ROOT/"development_byte_audit.json"),
-        test_receipts_sha256=sha256_file(TRAINING_ROOT/"test_receipts.json"),
+        test_receipts_sha256=sha256_file(tests_path),
+        development_restarts={name:sha256_file(receipt) for name,receipt in restarts.items()},
+        full_training_restarts={name:sha256_file(receipt) for name,receipt in full_restarts.items()},
         source_fingerprints=report["contract"]["science"],keep_raw_results=keep,
         modules={f.name:sha256_file(f) for f in Path(__file__).parent.glob("facex_clean_v3_*.py")},
         face_x_modules={f.name:sha256_file(f) for f in (FACEX_SOURCE/"modules").glob("survface_clean_v3_*.py")},
@@ -575,15 +620,28 @@ def run(keep):
                 raise ValueError(f"Summary verification failed: {path}")
         write_json(work/"lineage_and_direction.json",dict(decision=decision,evaluation=evidence))
         shutil.copyfile(TRAINING_ROOT/"development_byte_audit.json",work/"development_byte_audit.json")
-        shutil.copyfile(TRAINING_ROOT/"test_receipts.json",work/"test_receipts.json")
+        shutil.copyfile(tests_path,work/"test_receipts.json")
         for row in test_receipts["commands"]:
             shutil.copyfile(TRAINING_ROOT/row["log"],work/row["log"])
-        dev = TRAINING_ROOT/"development_results"
+        for key,receipts in (("development_restarts",restarts),("full_training_restarts",full_restarts)):
+            for name,receipt in receipts.items():
+                destination_receipt = work/name
+                shutil.copyfile(receipt,destination_receipt)
+                require_equal(destination_receipt,provenance[key][name])
+        for name in ("development_plan.json","promotion_plan.json","full_training_plan.json"):
+            shutil.copyfile(TRAINING_ROOT/name,work/name)
+        shutil.copyfile(dev/"manifest.json",work/"development_manifest.json")
+        shutil.copyfile(dev/"HOW_TO_READ.md",work/"development_HOW_TO_READ.md")
         for name in ("development_trajectory.csv","development_training.csv","promotion_gate.csv",
                      "promotion_decision.json","stage1_train_geometry.json","stage1_dev_geometry.json"):
             shutil.copyfile(dev/name,work/name)
-        if (TRAINING_ROOT/"geometry/stage2_train_geometry.json").is_file():
+        if "stage2_train" in geometry:
             shutil.copyfile(TRAINING_ROOT/"geometry/stage2_train_geometry.json",work/"stage2_train_geometry.json")
+            official = [r["geometry_audit"]["survface"] for r in evidence
+                        if r["geometry_audit"]["survface"]["contract"]["geometry"]=="pfld_5pt_fallback"]
+            if not official or any(r!=official[0] for r in official):
+                raise ValueError("Inconsistent official PFLD inputs across models")
+            geometry["stage3_survface"] = checked_geometry(official[0]["geometry_audit"],official[0]["images"])
         if keep:
             for model in models:
                 for name in ("raw","codecs"):
@@ -603,6 +661,7 @@ def run(keep):
                     "survface_origin_roc.csv","origin_direction_vs_prior.csv","survface_vs_prior.csv","survface_fbcc_vs_const_iso_fp.csv",
                     "transfer_origin_summary.csv","lineage_and_direction.json"]
         write_json(work/"manifest.json",dict(status="completed",run_uid=uid,contract=provenance,files=inventory,
+                    pfld_by_long_side_px=geometry,
                     counts={k:len(v) for k,v in data.items()},keep_raw_results=keep,
                     recommended_upload_order=priority+sorted(k for k in inventory if k not in priority and
                                                              not k.startswith("raw/"))))

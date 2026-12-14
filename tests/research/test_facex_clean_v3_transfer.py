@@ -2,10 +2,27 @@ import pandas as pd
 import pytest
 
 from research.experiments.facex_clean_v3_transfer import (
-    OLD_STUDY, origin_direction_reference, original_main_reference, require_equal,
+    OLD_STUDY, checked_geometry, origin_direction_reference, original_main_reference, require_equal,
 )
 from research.experiments.facex_direction_study import pinned_report
 from research.runtime.hashing import sha256_file
+
+
+def test_geometry_contract_checks_rates_bins_and_denominators():
+    summary = {k:dict(images=2*n,aligned=n,fallback=n,align_rate=.5,fallback_rate=.5,
+                      reasons={"aligned":n,"ordering":n})
+               for k,n in (("all",4),("<16",1),("16–23",1),("24–31",1),(">=32",1))}
+    assert checked_geometry(summary,8)["all"]["aligned"] == 4
+    with pytest.raises(ValueError, match="coverage"):
+        checked_geometry(summary,9)
+    with pytest.raises(ValueError, match="coverage"):
+        checked_geometry({k:v for k,v in summary.items() if k!="<16"},8)
+    summary["<16"]["fallback_rate"] = .7
+    with pytest.raises(ValueError, match="rates"):
+        checked_geometry(summary,8)
+    summary["all"]["aligned"] = 3
+    with pytest.raises(ValueError, match="resolution totals"):
+        checked_geometry(summary,8)
 
 
 def test_source_hash_guard(tmp_path):
