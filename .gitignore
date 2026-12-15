@@ -256,3 +256,14 @@ results/lfw_pair_inputs_v1/**/.inprogress/
 !/publish/support/parent_control_20261117/recovery_20261118.json
 !/publish/Parent_정규화대조_최종결과_20261120_v1.md
 !/publish/support/parent_control_20261117/final_results_20261120.json
+
+# Local copies of B3 reproduction inputs and per-probe intermediates
+**/reproduction/survface_*/population.csv
+**/reproduction/survface_*/image_hashes.jsonl
+**/reproduction/survface_*/quality.npy
+**/derived/fbcc_*/scratch/
+**/derived/fbcc_*/codecs/
+**/derived/fbcc_*/source_snapshot/
+**/derived/fbcc_*/safety_and_test_scores.csv.gz
+**/derived/fbcc_*/*.tmp
+**/derived/survface_b3_duplicate_sensitivity_*/scratch/

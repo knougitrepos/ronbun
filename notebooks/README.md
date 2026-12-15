@@ -1,5 +1,7 @@
 # 실행 순서: 01 → 02 → 03 → 04
 
+[FaceX-Zoo Parent → B3 → ronbun FBCC](reproduction/README.md): clean_v3 E24부터 AdaFace B3 E10(4,255명), Origin/PQ32/PQ64 및 독립 FBCC 평가까지 새 실행을 만드는 경로입니다.
+
 활성 노트북은 네 개다. `configs/experiments/facex_workflow.yaml`을 공유한다.
 첫 설정 셀에서 데이터·모델 루트와 해당 단계의 설정만 확인한다.
 01은 상태 검사만 하므로 EXECUTE/REPORT_DIR을 사용하지 않는다. 02·03은 EXECUTE=False가 기본이며,
