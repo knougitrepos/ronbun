@@ -267,3 +267,9 @@ results/lfw_pair_inputs_v1/**/.inprogress/
 **/derived/fbcc_*/safety_and_test_scores.csv.gz
 **/derived/fbcc_*/*.tmp
 **/derived/survface_b3_duplicate_sensitivity_*/scratch/
+# C0 E40 raw_full744 PQ64 contrast intermediates and per-probe raw scores
+**/derived/stage3_fbcc_pq64_c0e40_*/scratch/
+**/derived/stage3_fbcc_pq64_c0e40_*/codecs/
+**/derived/stage3_fbcc_pq64_c0e40_*/source_snapshot/
+**/derived/stage3_fbcc_pq64_c0e40_*/safety_and_test_scores.csv.gz
+**/derived/stage3_fbcc_pq64_c0e40_*/*.tmp
