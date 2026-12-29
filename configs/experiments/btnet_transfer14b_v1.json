@@ -1,0 +1,85 @@
+{
+  "id": "btnet_score_transfer14b_20261229_v1",
+  "support": "publish/support/btnet_stage14b_transfer_20261229_v1",
+  "pkg": "research/btnet_transfer14b",
+  "test": "tests/research/test_btnet_transfer14b.py",
+  "cfg": "configs/experiments/btnet_transfer14b_v1.json",
+  "report": "publish/SurvFace_BTNet_14B_PQ64_동결임계값_전이검증_20261229_v1.md",
+  "run": "F:/ronbun_results/btnet_pq_fbcc_v1/btnet_score_transfer14b_20261229_v1",
+  "stage": "14-B",
+  "KEEP_RAW_RESULTS": false,
+  "models": [
+    "Parent",
+    "FT"
+  ],
+  "scores": [
+    "Origin",
+    "ADC",
+    "IP",
+    "Rcos"
+  ],
+  "methods": [
+    "Constant",
+    "Equal-U",
+    "C",
+    "FBCC"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95"
+  ],
+  "targets": [
+    1,
+    5,
+    10,
+    20
+  ],
+  "rank": 20,
+  "seed": {
+    "safety": 26122601,
+    "u": 26122603,
+    "k": 26122602
+  },
+  "replicates": 2000,
+  "primary": {
+    "family": "Parent",
+    "target": 1,
+    "guard": "empirical",
+    "method": "Constant",
+    "contrast": "IP-ADC",
+    "min_tp_gain_pp": 0.5,
+    "min_tp_gain_count": 103,
+    "fp_budget": 122,
+    "no_extra_observed_fp": true
+  },
+  "sets": {
+    "inner": [
+      496,
+      21533
+    ],
+    "safety": [
+      320,
+      10929
+    ],
+    "validation_u": [
+      248,
+      12221
+    ],
+    "validation_k": [
+      1000,
+      20563
+    ]
+  },
+  "block": 256,
+  "previous_npy_Kd_chunk": 4096,
+  "limits": {
+    "peak_rss_bytes": 8589934592,
+    "runner_seconds": 3600,
+    "min_free_bytes": 1073741824
+  },
+  "official": false,
+  "origin_rank_match": true,
+  "routing": "max+ceil:7/14/28/112",
+  "gallery": "fixed Gd 3000, raw mean L2",
+  "access": "local academic, already-observed development only; institutional and lineage not verified"
+}

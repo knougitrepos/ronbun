@@ -1,0 +1,186 @@
+{
+  "schema": "btnet.selective.inner.v1",
+  "run_id": "btnet_selective_inner_20261227_v1",
+  "phase": "5_development_inner_2_1_1",
+  "base": "F:/ronbun_results/btnet_pq_fbcc_v1",
+  "KEEP_RAW_RESULTS": true,
+  "previous": "btnet_reserve_inner_20261227_v1",
+  "stage2": "42e435188acc0debe170cc875d73c40304ece27f7f5ad927c0240c362a810632",
+  "stage2_support": "39ca0cad6197ccc9284914f1878d61f67a730e6b8855f3f1b4226212d4602996",
+  "source": "btnet_np_dev_20261226_v1",
+  "source_pin": "22997cb39275cd96187abb8d1d1edffed216acc430e4996db193155f41ada60b",
+  "models": [
+    "FT",
+    "Parent"
+  ],
+  "profiles": [
+    "PQ64",
+    "Origin"
+  ],
+  "methods": [
+    "Constant",
+    "Global-safe",
+    "FBCC",
+    "C",
+    "D",
+    "NP-C"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95"
+  ],
+  "candidate": [
+    "FBCC",
+    "selective"
+  ],
+  "hypotheses": 1,
+  "primary": [
+    "FT",
+    "PQ64",
+    "FBCC"
+  ],
+  "routes": [
+    7,
+    14,
+    28,
+    112
+  ],
+  "gallery_ids": 3000,
+  "P_ids": 1251,
+  "target_pct": 1,
+  "splits": [
+    {
+      "check": 0,
+      "temp": 1,
+      "fit": [
+        2,
+        3
+      ]
+    },
+    {
+      "check": 1,
+      "temp": 2,
+      "fit": [
+        0,
+        3
+      ]
+    },
+    {
+      "check": 2,
+      "temp": 3,
+      "fit": [
+        0,
+        1
+      ]
+    },
+    {
+      "check": 3,
+      "temp": 0,
+      "fit": [
+        1,
+        2
+      ]
+    }
+  ],
+  "inner": {
+    "fit": [
+      496,
+      21533
+    ],
+    "Kd": [
+      2000,
+      41982
+    ]
+  },
+  "risk": "strict pooled 2-way train OOF branch rate > max(1%, pooled train OOF overall); 14 is a hypothesis, never mandatory",
+  "minimum_each_training_direction_and_temp": {
+    "images": 100,
+    "ids": 20
+  },
+  "calibration_min": {
+    "n_unregistered": 1000,
+    "ids": 100
+  },
+  "calibration": "highest retained count on risk union subject to FP <= observed global cluster FP and >= 1900/2000 draws within global 1%. lowest effective threshold >= empirical at retained count",
+  "low": "empirical",
+  "unsupported": "cluster95",
+  "fallback": "entire cluster95 if no range or infeasible. No further candidate.",
+  "ties": "inclusive float64 residual, nextafter first rejected, complete tied blocks",
+  "grid": "none",
+  "replicates": 2000,
+  "cluster_seed": 26122601,
+  "diagnostic_seed_u": 26122731,
+  "diagnostic_seed_k": 26122741,
+  "adoption": {
+    "all_folds_met": true,
+    "pooled_met": true,
+    "positive_tp_each_fold_and_no_reject": true,
+    "at_least_one_nontrivial_rule": true,
+    "more_folds_met_than_empirical": true,
+    "retain_tp_empirical": [
+      99,
+      100
+    ],
+    "strictly_more_pooled_tp_than_cluster": true
+  },
+  "A": "7 scores per fold after B lock. Selective ranking uses residual minus relative offset. No new selection. Target integer FP reduced to common attainable across seven.",
+  "comparators": [
+    [
+      "FBCC",
+      "empirical"
+    ],
+    [
+      "FBCC",
+      "cluster95"
+    ],
+    [
+      "C",
+      "empirical"
+    ],
+    [
+      "C",
+      "cluster95"
+    ],
+    [
+      "D",
+      "empirical"
+    ],
+    [
+      "D",
+      "cluster95"
+    ],
+    [
+      "NP-C",
+      "empirical"
+    ],
+    [
+      "NP-C",
+      "cluster95"
+    ],
+    [
+      "Constant",
+      "empirical"
+    ],
+    [
+      "Constant",
+      "cluster95"
+    ],
+    [
+      "Global-safe",
+      "empirical"
+    ],
+    [
+      "Global-safe",
+      "cluster95"
+    ]
+  ],
+  "no_official": true,
+  "no_reserved": true,
+  "no_safety": true,
+  "no_external": true,
+  "fit_fr": false,
+  "fit_pq": false,
+  "fit_new_basis": false,
+  "confirmation": false,
+  "formal_fpir_guarantee": false
+}

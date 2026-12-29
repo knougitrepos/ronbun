@@ -1,0 +1,211 @@
+{
+  "base": "F:/ronbun_results/btnet_pq_fbcc_v1",
+  "KEEP_RAW_RESULTS": true,
+  "source": "btnet_np_dev_20261226_v1",
+  "source_pin": "22997cb39275cd96187abb8d1d1edffed216acc430e4996db193155f41ada60b",
+  "stage2": "42e435188acc0debe170cc875d73c40304ece27f7f5ad927c0240c362a810632",
+  "stage2_support": "39ca0cad6197ccc9284914f1878d61f67a730e6b8855f3f1b4226212d4602996",
+  "models": [
+    "FT",
+    "Parent"
+  ],
+  "profiles": [
+    "PQ64",
+    "Origin"
+  ],
+  "methods": [
+    "Constant",
+    "Global-safe",
+    "FBCC",
+    "C",
+    "D",
+    "NP-C"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95"
+  ],
+  "candidate": [
+    "FBCC",
+    "selective"
+  ],
+  "hypotheses": 1,
+  "primary": [
+    "FT",
+    "PQ64",
+    "FBCC"
+  ],
+  "routes": [
+    7,
+    14,
+    28,
+    112
+  ],
+  "gallery_ids": 3000,
+  "P_ids": 1251,
+  "target_pct": 1,
+  "minimum_each_training_direction_and_temp": {
+    "images": 100,
+    "ids": 20
+  },
+  "calibration_min": {
+    "n_unregistered": 1000,
+    "ids": 100
+  },
+  "ties": "inclusive float64 residual, nextafter first rejected, complete tied blocks",
+  "replicates": 2000,
+  "adoption": {
+    "all_folds_met": true,
+    "pooled_met": true,
+    "positive_tp_each_fold_and_no_reject": true,
+    "at_least_one_nontrivial_rule": true,
+    "more_folds_met_than_empirical": true,
+    "retain_tp_empirical": [
+      99,
+      100
+    ],
+    "strictly_more_pooled_tp_than_cluster": true
+  },
+  "comparators": [
+    [
+      "FBCC",
+      "empirical"
+    ],
+    [
+      "FBCC",
+      "cluster95"
+    ],
+    [
+      "C",
+      "empirical"
+    ],
+    [
+      "C",
+      "cluster95"
+    ],
+    [
+      "D",
+      "empirical"
+    ],
+    [
+      "D",
+      "cluster95"
+    ],
+    [
+      "NP-C",
+      "empirical"
+    ],
+    [
+      "NP-C",
+      "cluster95"
+    ],
+    [
+      "Constant",
+      "empirical"
+    ],
+    [
+      "Constant",
+      "cluster95"
+    ],
+    [
+      "Global-safe",
+      "empirical"
+    ],
+    [
+      "Global-safe",
+      "cluster95"
+    ]
+  ],
+  "schema": "btnet.selective.transfer.v1",
+  "run_id": "btnet_selective_transfer_20261228_v1",
+  "stage3": "btnet_frozen_dev_holdout_20261227_v1",
+  "stage3_pin": "3a7b7f7ab2e02451a9b58a116cc2a30d9cb853fa81e2e8debba6321ac51447ab",
+  "stage5": "btnet_selective_inner_20261227_v1",
+  "stage5_pin": "3fa0e7ff54ebfa98c3b3063abe039f7e95a2551bee9b9cabedd52572cd6601c7",
+  "roles": {
+    "fit": [
+      744,
+      33754
+    ],
+    "Kd": [
+      3000,
+      62545
+    ],
+    "inner_fit": [
+      496,
+      21533
+    ],
+    "inner_Kd": [
+      2000,
+      41982
+    ],
+    "safety": [
+      320,
+      10929
+    ],
+    "validation_fit": [
+      248,
+      12221
+    ],
+    "validation_Kd": [
+      1000,
+      20563
+    ],
+    "Gd": [
+      3000,
+      61433
+    ],
+    "P": [
+      1251,
+      51620
+    ]
+  },
+  "allowed_fp": {
+    "safety": 109,
+    "validation": 122
+  },
+  "bootstrap": {
+    "replicates": 2000,
+    "safety_seed": 26122601,
+    "validation_known_seed": 26122602,
+    "validation_unknown_seed": 26122603,
+    "confidence": 0.95,
+    "tail": 0.05
+  },
+  "risk_halves": [
+    {
+      "folds": [
+        0,
+        1
+      ],
+      "stage2_original_check": 2
+    },
+    {
+      "folds": [
+        2,
+        3
+      ],
+      "stage2_original_check": 0
+    }
+  ],
+  "risk_function": "btnet_selective.rule.risk_mask",
+  "offset_function": "btnet_selective.rule.search",
+  "gates": [
+    "prior_4_of_4",
+    "held_met",
+    "positive_no_reject",
+    "active",
+    "empirical_misses",
+    "retain_99pct",
+    "recover_cluster"
+  ],
+  "held_visits": 1,
+  "official": false,
+  "independent_confirmation": false,
+  "formal_fpir_guarantee": false,
+  "fit_basis": false,
+  "fit_fr": false,
+  "fit_pq": false,
+  "all_reject_is_success": false,
+  "after_B": "A diagnostic only, common achievable FP across 7 scores separately per block"
+}

@@ -1,0 +1,86 @@
+{
+  "schema": "btnet-cell-error.D0.v1",
+  "run_id": "btnet_d0_cell_error_20261229_v1",
+  "output_root": "F:/ronbun_results/btnet_pq_fbcc_v1",
+  "KEEP_RAW_RESULTS": false,
+  "scope": [
+    "P",
+    "Gd",
+    "inner_FT_fit"
+  ],
+  "family": "FT",
+  "profile": "PQ64",
+  "dims": 512,
+  "width": 8,
+  "k": 256,
+  "m": 64,
+  "n": {
+    "P": [
+      1251,
+      51620
+    ],
+    "Gd": [
+      3000,
+      61433
+    ],
+    "fit_inner": [
+      496,
+      21533
+    ]
+  },
+  "batch": 256,
+  "prefix": 512,
+  "torch_threads": 4,
+  "blas_threads": 3,
+  "faiss_threads": 1,
+  "limits": {
+    "min_free_bytes": 1073741824,
+    "peak_rss_bytes": 8589934592,
+    "runner_seconds": 3600,
+    "unit_error": 0.000001,
+    "exact_identity_error": 2e-12,
+    "unit_reduction_error": 0.0000025,
+    "origin_abs": 0.000002,
+    "adc32_abs": 0.00001,
+    "nearest_sq_gap": 0.000002,
+    "sparse_min_distinct_p": 10,
+    "max_gd_fallback_fraction": 0.05,
+    "mad_min": 1e-8
+  },
+  "cohort": {
+    "first": 21,
+    "last": 250,
+    "ascending_index_ties": true
+  },
+  "bootstrap": {
+    "B": 2000,
+    "seed": 8972,
+    "bitgen": "PCG64",
+    "family_alpha": 0.05,
+    "one_tail": 0.025,
+    "percentile": "linear",
+    "upper_loss_lt": 0,
+    "lower_tail_gt": 0,
+    "resample": "sorted distinct inner identity, all frames, recompute inclusive quartiles per replicate"
+  },
+  "references": {
+    "design": "42990fe38c22abc5311c58a730b02dec4ecc169f7900a1163bc9a4eff66d2081",
+    "stage11_seal": "3c45f9c00ce4d026b898934bd395011c71cce38c50139b5511f23f5a4adfe79b",
+    "stage11_final": "44c4b0c6375885e6f82a9ec89dd0054e30bd03b44e95e47fdc41d7810b897a33",
+    "np_config": "0f480dedf4c1b02f01711440942b1f86653762b9338229e7d75ff93d5ede7d87",
+    "np_manifest": "22997cb39275cd96187abb8d1d1edffed216acc430e4996db193155f41ada60b",
+    "legacy_adc": "0bab828bfd74fa0a5f3c6b4c014a7a214ffbdfec7eb7b230bf5aa8663867bdfa",
+    "legacy_np": "38aac061d851964d1313d578253c2e936c6b75b807fc748bee7d886b4fa72ed1",
+    "legacy_gallery": "b6cfe5f3502cb8363a137ef4970dd77ca25bbc45477de35f54e5cbeb47cfc5f6",
+    "legacy_features": "5a16d1585484921831788e81ab7aab421a1eefeed3df35ebea69e843c31afbe1"
+  },
+  "restricted": {
+    "test_access": false,
+    "merged_fit_ledger": false,
+    "gamma": false,
+    "new_training": false,
+    "thresholds": false,
+    "raw_disk": false,
+    "nonaggregate_release": false
+  }
+}

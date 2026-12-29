@@ -1,0 +1,138 @@
+{
+  "schema": "btnet.reserve.inner.v1",
+  "run_id": "btnet_reserve_inner_20261227_v1",
+  "prior_run": "btnet_np_dev_20261226_v1",
+  "prior_sha256": "22997cb39275cd96187abb8d1d1edffed216acc430e4996db193155f41ada60b",
+  "base": "F:/ronbun_results/btnet_pq_fbcc_v1",
+  "phase": "stage2_inner_only",
+  "KEEP_RAW_RESULTS": true,
+  "models": [
+    "FT",
+    "Parent"
+  ],
+  "profiles": [
+    "PQ64",
+    "Origin"
+  ],
+  "methods": [
+    "Constant",
+    "Global-safe",
+    "FBCC",
+    "C",
+    "D",
+    "NP-C"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95",
+    "reserve"
+  ],
+  "primary": [
+    "FT",
+    "PQ64",
+    "FBCC"
+  ],
+  "alpha_num": 1,
+  "alpha_den": 100,
+  "roles": {
+    "fit": {
+      "ids": 496,
+      "n": 21533,
+      "ids_per_fold": 124
+    },
+    "Kd": {
+      "ids": 2000,
+      "n": 41982,
+      "ids_per_fold": 500
+    }
+  },
+  "splits": [
+    {
+      "check": 0,
+      "temp": 1,
+      "fit": [
+        2,
+        3
+      ]
+    },
+    {
+      "check": 1,
+      "temp": 2,
+      "fit": [
+        0,
+        3
+      ]
+    },
+    {
+      "check": 2,
+      "temp": 3,
+      "fit": [
+        0,
+        1
+      ]
+    },
+    {
+      "check": 3,
+      "temp": 0,
+      "fit": [
+        1,
+        2
+      ]
+    }
+  ],
+  "gallery_ids": 3000,
+  "route": [
+    7,
+    14,
+    28,
+    112
+  ],
+  "reserve": "floor(n_temp * max(0, 1/100 - mean_pos_excess_train_crossfit))",
+  "directions": "train-only A->B and B->A, fit-source empirical nonnegative correction before transport",
+  "calibration_min": {
+    "n_unregistered": 1000,
+    "ids": 100
+  },
+  "calibration_infeasible": "reject_all_ineligible",
+  "negative_offset": "forbidden",
+  "boundary": "inclusive residual >= offset, nextafter first rejected float64, no split ties",
+  "np_grid": [
+    0,
+    0.25,
+    0.5,
+    0.75,
+    1
+  ],
+  "np_select": "smallest within one paired SE in the 2 train-only directions",
+  "replicates": 2000,
+  "cluster_seed": 26122601,
+  "diagnostic_seed_u": 26122731,
+  "diagnostic_seed_k": 26122741,
+  "adoption": {
+    "max_tp_loss_fraction": [
+      1,
+      100
+    ],
+    "all_folds_met": true,
+    "pooled_met": true,
+    "more_compliant_folds_than_empirical": true,
+    "beat_cluster_lexicographically": [
+      "compliant_folds",
+      "pooled_tp"
+    ],
+    "no_all_reject": true,
+    "only_primary": true
+  },
+  "no_trial_roles": [
+    "safety",
+    "reserved fit",
+    "reserved Kd",
+    "official gallery or queries"
+  ],
+  "fit_fr": false,
+  "fit_codec": false,
+  "stage3": false,
+  "formal_fpir_guarantee": false,
+  "transmit": false,
+  "threads": 1
+}

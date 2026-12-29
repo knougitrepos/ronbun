@@ -1,0 +1,172 @@
+{
+  "run_id": "btnet_official_transfer7_20261228_v1",
+  "base": "F:/ronbun_results/btnet_pq_fbcc_v1",
+  "version": "Stage7-locked-v1",
+  "KEEP_RAW_RESULTS": true,
+  "theta": "published fixed BTNet max+ceil",
+  "models": [
+    "FT",
+    "Parent"
+  ],
+  "profiles": [
+    "Origin",
+    "PQ32",
+    "PQ64",
+    "PQ128"
+  ],
+  "targets": [
+    20,
+    10,
+    5,
+    1
+  ],
+  "methods": [
+    "Constant",
+    "Global-safe",
+    "FBCC",
+    "C",
+    "D",
+    "NP-C",
+    "Equal-U",
+    "NP-full"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95"
+  ],
+  "branches": [
+    7,
+    14,
+    28,
+    112
+  ],
+  "routes": [
+    "1..7",
+    "8..14",
+    "15..28",
+    "29+"
+  ],
+  "np_groups": [
+    [
+      7,
+      14
+    ],
+    [
+      28
+    ],
+    [
+      112
+    ]
+  ],
+  "selective": [
+    "FT_Origin_1",
+    "FT_PQ64_1",
+    "Parent_Origin_1",
+    "Parent_PQ64_1"
+  ],
+  "primary": [
+    "FT",
+    "PQ64",
+    1,
+    "NP-C",
+    "cluster95"
+  ],
+  "primary_references": [
+    [
+      "C",
+      "cluster95"
+    ],
+    [
+      "FBCC",
+      "selective"
+    ]
+  ],
+  "secondary_empirical": true,
+  "quota_pct": 1,
+  "targets_fp": [
+    24347,
+    12173,
+    6086,
+    1217
+  ],
+  "scope": "previously observed official SurvFace. local only",
+  "cohorts": {
+    "G": [
+      3000,
+      60294
+    ],
+    "K": [
+      3000,
+      60423
+    ],
+    "U": [
+      null,
+      121736
+    ],
+    "P": [
+      1251,
+      51620
+    ],
+    "Gd": [
+      3000,
+      61433
+    ],
+    "inner_fit": [
+      496,
+      21533
+    ],
+    "inner_Kd": [
+      2000,
+      41982
+    ],
+    "safety": [
+      320,
+      10929
+    ]
+  },
+  "nondup": {
+    "K": 60295,
+    "U": 121518
+  },
+  "rank": 20,
+  "comparison": ">=",
+  "steps": [
+    "inputs",
+    "fixed",
+    "matched",
+    "summaries",
+    "inference_stats",
+    "audit"
+  ],
+  "expected": {
+    "blocks": 32,
+    "B": 516,
+    "A": 260,
+    "NA_selective_per_protocol": 28,
+    "branches": 3104
+  },
+  "statistics": {
+    "replicates": 2000,
+    "seedK": 26122807,
+    "seedU": 26122808,
+    "interval": [
+      0.025,
+      0.975
+    ],
+    "K": "paired person-cluster percentile",
+    "U": "Wilson descriptive + paired iid image differences/multinomial, not identity uncertainty",
+    "interaction": "matched indicators (method-control) PQ minus Origin"
+  },
+  "gates": {
+    "hypotheses_changed": false,
+    "new_training": false,
+    "new_embeddings": false,
+    "new_PQ": false,
+    "tuning": false,
+    "independent_confirmation": false,
+    "formal_fpir_guarantee": false,
+    "reselect": false,
+    "automatic_next": false
+  },
+  "storage_limit_estimate_bytes": 3000000000
+}

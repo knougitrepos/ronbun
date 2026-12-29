@@ -1,0 +1,136 @@
+{
+  "id": "btnet_calibration_diagnosis15_20261229_v1",
+  "pkg": "research/btnet_diagnosis15",
+  "support": "publish/support/btnet_stage15_calibration_20261229_v1",
+  "test": "tests/research/test_btnet_diagnosis15.py",
+  "cfg": "configs/experiments/btnet_diagnosis15_v1.json",
+  "run": "F:/ronbun_results/btnet_pq_fbcc_v1/btnet_calibration_diagnosis15_20261229_v1",
+  "report": "publish/SurvFace_BTNet_15단계_모델별보정효과_분기와품질진단_20261229_v1.md",
+  "KEEP_RAW_RESULTS": false,
+  "policy": "sealed ADC / Origin, descriptive dev explanation only, official aggregate read only",
+  "primary_pct": 1,
+  "secondary_from_aggregates": [
+    5,
+    10,
+    20
+  ],
+  "families": [
+    "Parent",
+    "FT"
+  ],
+  "profiles": [
+    "Origin",
+    "PQ64"
+  ],
+  "frozen": [
+    "Constant",
+    "FBCC",
+    "Equal-U",
+    "C",
+    "D"
+  ],
+  "supplement": [
+    "Resolution",
+    "Norm"
+  ],
+  "guards": [
+    "empirical",
+    "cluster95"
+  ],
+  "replicates": 2000,
+  "seed": {
+    "safety": 26122601,
+    "u": 26122603,
+    "k": 26122602
+  },
+  "comparisons": [
+    [
+      "FBCC",
+      "Constant"
+    ],
+    [
+      "Equal-U",
+      "Constant"
+    ],
+    [
+      "C",
+      "Constant"
+    ],
+    [
+      "D",
+      "Constant"
+    ],
+    [
+      "Resolution",
+      "Constant"
+    ],
+    [
+      "Norm",
+      "Constant"
+    ],
+    [
+      "C",
+      "Resolution"
+    ],
+    [
+      "D",
+      "C"
+    ],
+    [
+      "C",
+      "Equal-U"
+    ],
+    [
+      "FBCC",
+      "Equal-U"
+    ]
+  ],
+  "pins": {
+    "dev": [
+      "btnet_np_dev_20261226_v1",
+      "22997cb39275cd96187abb8d1d1edffed216acc430e4996db193155f41ada60b"
+    ],
+    "last": [
+      "btnet_score_transfer14b_20261229_v1",
+      "5e4e0161c197f147fef0513f4d7d09e72a6cf830159f89fd7e0ea170043fe997"
+    ],
+    "official": [
+      "btnet_official_transfer7_20261228_v1",
+      "2e58213757ce02ac36381012f420d27852775b68b9860f2afdbca7ed06eb2360"
+    ],
+    "legacy": [
+      "btnet_g5_g7_nested_d_20261226_v1",
+      "1807e5ef7f7966169477583c9f02445679c19b668300acb5eebf6ac171a247a1"
+    ]
+  },
+  "ledger": [
+    "publish/support/btnet_stage14b_transfer_20261229_v1/02_ledger.json",
+    "60eaf3bcb394299a4cd90049fb4e6d497e8bc8fade9ac4ff822b491d01051b39"
+  ],
+  "roles": {
+    "inner": [
+      "inner",
+      "fit",
+      496,
+      21533
+    ],
+    "safety": [
+      "safety",
+      "safety",
+      320,
+      10929
+    ],
+    "validation_u": [
+      "validation",
+      "fit",
+      248,
+      12221
+    ],
+    "validation_k": [
+      "validation",
+      "Kd",
+      1000,
+      20563
+    ]
+  }
+}

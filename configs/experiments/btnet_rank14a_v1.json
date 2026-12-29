@@ -1,0 +1,61 @@
+{
+  "id": "btnet_kd_rank14a_20261229_v1",
+  "support": "publish/support/btnet_stage14a_rank_20261229_v1",
+  "pkg": "research/btnet_rank14a",
+  "test": "tests/research/test_btnet_rank14a.py",
+  "cfg": "configs/experiments/btnet_rank14a_v1.json",
+  "report": "publish/SurvFace_BTNet_14A_등록질의_PQ64_순위검증_20261229_v1.md",
+  "run": "F:/ronbun_results/btnet_pq_fbcc_v1/btnet_kd_rank14a_20261229_v1",
+  "KEEP_RAW_RESULTS": false,
+  "models": [
+    "Parent",
+    "FT"
+  ],
+  "methods": [
+    "S_orig",
+    "S_l2adc",
+    "S_ip",
+    "S_rcos"
+  ],
+  "ks": [
+    1,
+    5,
+    10,
+    20
+  ],
+  "primary": {
+    "family": "Parent",
+    "method": "S_ip",
+    "reference": "S_l2adc",
+    "k": 20,
+    "minimum_pp": 0.5,
+    "minimum_net_count": 103,
+    "ci_lower_must_exceed": 0
+  },
+  "bootstrap": {
+    "draws": 2000,
+    "seed": 8972,
+    "method": "PCG64 linear percentile resample sorted Gd identity clusters"
+  },
+  "cohort": {
+    "rows": 20563,
+    "identities": 1000,
+    "gd": 3000,
+    "total_kd": 62545
+  },
+  "block": 256,
+  "timing": {
+    "warmup": 3,
+    "rounds": 12,
+    "batch": 256,
+    "threads": 1
+  },
+  "limits": {
+    "runner_seconds": 3600,
+    "peak_rss_bytes": 8589934592,
+    "min_free_bytes": 1073741824
+  },
+  "real_access": "development Kd fold -1 only, Gd, existing P product quantizer",
+  "official_test": false,
+  "thresholds": false
+}

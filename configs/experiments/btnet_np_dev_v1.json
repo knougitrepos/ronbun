@@ -1,0 +1,132 @@
+{
+  "schema": "btnet.np.dev.plan.v1",
+  "run_id": "btnet_np_dev_20261226_v1",
+  "preregistered_kst": "2026-12-26T04:53:39+09:00",
+  "start_kst": "2026-12-26T04:49:26+09:00",
+  "output_root": "F:\\ronbun_results\\btnet_pq_fbcc_v1",
+  "keep_raw_results": true,
+  "external_files_only": true,
+  "store_dense_matrix": false,
+  "official_evaluation": false,
+  "formal_fpir_guarantee": false,
+  "real_face_authority_confirmed": false,
+  "family": [
+    "FT",
+    "Parent"
+  ],
+  "profile": [
+    "Origin",
+    "PQ32",
+    "PQ64",
+    "PQ128"
+  ],
+  "target_pct": [
+    20,
+    10,
+    5,
+    1
+  ],
+  "split": {
+    "salt": "BTNet-NP/20261226/inner-outer/v1",
+    "order": "ascending hex SHA256(salt|role|source_id), reserve first n identities then index modulo 4",
+    "reserved": {
+      "Kd": 1000,
+      "fit": 248
+    },
+    "folds": 4,
+    "group": [
+      "max_side<=14",
+      "15..28",
+      ">=29"
+    ],
+    "safety_ids": 320,
+    "gallery": 3000
+  },
+  "methods": [
+    "Global-safe",
+    "Constant",
+    "FBCC",
+    "C",
+    "D",
+    "Equal-U",
+    "NP-full",
+    "NP",
+    "NP-FBCC-full",
+    "NP-FBCC",
+    "NP-C-full",
+    "NP-C",
+    "NP-D-full",
+    "NP-D"
+  ],
+  "training": {
+    "quantile_smoothing": 0.01,
+    "ridge": 0.001,
+    "knots": [
+      0.3333333333333333,
+      0.6666666666666666
+    ],
+    "local_rate_multiple": 4,
+    "shrinkage": [
+      0,
+      0.25,
+      0.5,
+      0.75,
+      1
+    ],
+    "criterion": "maximum mean four-fold paired matched TPIR, then smallest lambda within one paired standard error of best",
+    "budget": "floor(nU * target_pct / 100); integer TP maximization under disjoint within-branch ROC, cap 4*target, then minimum L1 distance in FP counts to proportional target, then least total FP, deterministic DP"
+  },
+  "guards": [
+    "empirical",
+    "iid95",
+    "cluster95"
+  ],
+  "bootstrap": {
+    "replicates": 2000,
+    "safety_seed": 26122601,
+    "validation_known_seed": 26122602,
+    "validation_unknown_seed": 26122603,
+    "confidence": 0.95,
+    "tail": 0.05,
+    "primary_A_redraw": "paired K and U identity bootstrap with tie-safe shared count for the four primary controls and NP variants, PQ64 @ 1% within each family"
+  },
+  "primary": [
+    "FT PQ64 1% NP-C vs C",
+    "Parent PQ64 1% NP vs Global-safe"
+  ],
+  "interpretation": "development exploratory, three fixed one-sided offsets B then shared matched FP A; all arms and failures retained",
+  "stress": [
+    "low group double weight",
+    "high group double weight",
+    "identity-balanced"
+  ],
+  "limits": {
+    "threads": 4,
+    "adc_block": 256,
+    "origin_block": 4096,
+    "estimated_total_minutes": [
+      40,
+      90
+    ],
+    "min_free_gib": 8
+  },
+  "source": {
+    "g2": "btnet_sf_shared_S_20261225T045329_a9e2543ece8c",
+    "g2_manifest": "a43ade417540453b7e2c3526f17396f2f565b0f4c81dbbb4a73f409f4841014b",
+    "archive": "btnet_g5_g7_pq_fbcc_baseline_20261226_v1",
+    "archive_manifest": "fadddfe7d3ec6d65b2a0a8fcad563e3bd2bcfa538d696c8a11bfdf382ec39dcd",
+    "quality_manifest": "bee2dfe80c8af1d1986bf0992f1a7c73484577b486413befc948bef0dd2049e1",
+    "baseline": "btnet_g5_g7_pq_fbcc_20261225_v1",
+    "authority_record": "8d748ec80a4f31e95729aa334d8ce38e52231df45c0c76c5f0221fa9c4040734",
+    "g57_receipt": "fe2225ca708f122dfe48285f3b3bf37556682a2eb8b348c37b225ce7ec0a45f2",
+    "nested_id": "btnet_g5_g7_nested_d_20261226_v1",
+    "nested_manifest": "1807e5ef7f7966169477583c9f02445679c19b668300acb5eebf6ac171a247a1",
+    "code": {
+      "research/btnet_campaign/calibration_pq.py": "0bab828bfd74fa0a5f3c6b4c014a7a214ffbdfec7eb7b230bf5aa8663867bdfa",
+      "research/btnet_campaign/nested_calibration_v2.py": "68af74ffcbd74f565f77034409f2c50b98449a89c6d1e264d87ca73898f8b279",
+      "research/btnet_campaign/stage5_7_pq_fbcc.py": "1f5e8cffa901c537b3481c0e137af425588d6799981cefaa9ba50b8dd01801dd",
+      "research/btnet_g3/evaluator.py": "b6cfe5f3502cb8363a137ef4970dd77ca25bbc45477de35f54e5cbeb47cfc5f6",
+      "research/btnet_survface/ledger.py": "2d90b12ae1abb590f4e19e9a11f6646077bea7f191a2064f927f6f840ba20a5c"
+    }
+  }
+}

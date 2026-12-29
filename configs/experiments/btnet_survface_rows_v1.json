@@ -1,0 +1,36 @@
+{
+  "schema": "btnet-survface.predeclared-rows.v1",
+  "config_sha256": "a9e2543ece8cff8945092e095f2f648efda8f2b67b3679da09e964b5b78f21e8",
+  "state": "schema_only_no_real_rows_in_G2",
+  "primary_key": ["run_id", "model_uid", "population_uid", "aggregation", "profile", "score_space_uid", "query_key"],
+  "identity_unit": "internal pseudonymous source key or null for opaque U, never person-unique by assumption",
+  "query": {
+    "role": ["K", "U", "Kd", "fit", "safety"],
+    "metadata": ["query_key", "source_position", "subject_key_or_null", "proxy_status", "duplicate_group_or_null", "width", "height", "branch", "batch_index", "batch_slot"],
+    "quality": ["raw_post_BN_norm_f32", "log2_long_side_f64", "fiqa_raw_logit_or_null", "quality_missing_reason", "quality_source_uid"],
+    "vector_file_key": ["model_uid", "preprocess_uid", "input_manifest_sha256", "raw_fp32_block_sha256", "row_index"],
+    "vector_width": 512,
+    "ranking": ["top20_gallery_indices_i32", "top20_scores_f32", "max_score_f32", "top20_boundary_tie", "top1_tie_count"],
+    "mated_nonnullable": ["genuine_gallery_index_i32", "true_identity_score_f32", "true_identity_rank_i32", "tie_rank_low_i32", "tie_rank_high_i32", "in_top20"],
+    "nonmated": "genuine fields structurally null with no_mate reason, one finite maximum per image",
+    "rank_definition": "1..N over all templates. A0/A1a preserve native topk(20) membership, extend outside by score desc and remaining index asc. A1b/A1c stable index asc at all ties.",
+    "forbidden": ["NaN for a known genuine", "infinite scores", "unknown assigned a fabricated person", "test-dependent choice of rank policy or model"]
+  },
+  "profile_lineage": ["family", "weights_uid", "preprocess_uid", "dimension", "aggregation", "gallery_hash", "metric", "M_or_null", "bits_or_null", "P_uid_or_null", "codebook_uid_or_null", "exact_search_backend"],
+  "frozen_rule": ["score_space_uid", "Gd_sha256", "fit_sha256", "safety_sha256", "target_pct", "method", "statistics_and_knots", "coefficients", "convergence", "offset_f64", "rule_sha256", "frozen_before_test_at"],
+  "decision_key_extension": ["protocol", "block_id", "target_pct", "method", "rule_sha256"],
+  "decision": ["base_f64", "clip_flag", "offset_f64", "tau_f64", "residual_f64", "accepted", "rank_fail", "threshold_fail", "false_positive"],
+  "diagnostic_A_only": ["requested_fp", "matched_fp", "tie_adjusted", "fp_gap", "rejected_group_size", "diagnostic_shift_f64"],
+  "fixed_B": "never accept diagnostic_shift_f64, retain actual TP FP n_K n_U and integer target_met_on_test",
+  "A0_only": ["grid_index", "threshold_f32", "actual_TP", "actual_FP", "n_K", "n_U", "fpir_f32", "tpir_f32", "nearest_index", "adjacent_cells", "FPIR_plateau_count", "threshold_ties"],
+  "checks": [
+    "exactly one score row per query and search condition",
+    "immutable ranking across all threshold rules in a profile",
+    "known TP plus rank_fail plus threshold_fail equals n_K",
+    "binary64 decision replay and exact integer totals before summaries",
+    "report all sixteen paired K transitions and U common and exclusive mistakes",
+    "fit and safety false positives by contributing source, largest and top five shares, image and equal-source weighting",
+    "masked diagnostic recomputes common b, masked fixed rules remain unchanged"
+  ],
+  "storage": "restricted external output, keep_raw_results True by default, optional full matrix separate, no raw Git or public release"
+}
